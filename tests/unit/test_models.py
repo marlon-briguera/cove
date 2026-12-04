@@ -323,14 +323,20 @@ def test_apply_propagates_lock_read_error(tmp_path, monkeypatch):
     _write(path, b'{"schema_version": 1, "fixture_sha256": "old", "files": {}}')
     _write(backup, b'{"schema_version": 1, "fixture_sha256": "bak", "files": {}}')
     backup_before = backup.read_bytes()
-    real_read_bytes = Path.read_bytes
+    real_read_bytes, real_exists = Path.read_bytes, Path.exists
 
     def failing_read_bytes(self):
         if self == path:
             raise OSError(errno.EIO, "I/O error")
         return real_read_bytes(self)
 
+    def guarded_exists(self):
+        # Path.exists() reports False on I/O errors; the lock read must not gate on it.
+        assert self != path, "apply_lockfile must read the lock directly, not gate on exists()"
+        return real_exists(self)
+
     monkeypatch.setattr(Path, "read_bytes", failing_read_bytes)
+    monkeypatch.setattr(Path, "exists", guarded_exists)
 
     with pytest.raises(OSError, match="I/O error"):
         apply_lockfile(Harvest(mode="pc", fixture_sha256="a" * 64, lines={"a.c": {1: 1}}), path)

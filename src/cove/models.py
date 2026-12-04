@@ -236,7 +236,10 @@ def apply_lockfile(
     ``qnx_only_map=None`` preserves the existing lock's ``qnx_only_lines``.
     """
     backup = lock_path.with_name(lock_path.name + BACKUP_SUFFIX)
-    existing_bytes = lock_path.read_bytes() if lock_path.exists() else None
+    try:
+        existing_bytes = lock_path.read_bytes()
+    except FileNotFoundError:
+        existing_bytes = None
     existing = None
     if existing_bytes is not None:
         try:
@@ -272,6 +275,4 @@ def apply_lockfile(
 
 def undo_lockfile(lock_path: Path) -> None:
     backup = lock_path.with_name(lock_path.name + BACKUP_SUFFIX)
-    if not backup.exists():
-        raise FileNotFoundError(f"no {backup.name} to restore next to {lock_path}")
     _atomic_write(lock_path, backup.read_bytes())
