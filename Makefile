@@ -1,29 +1,64 @@
-.PHONY: help check-fast check-full demo-smoke build-ifs clean
+.PHONY: help check-fast check-full ensure-scratch demo-smoke build-ifs clean
 
 PYTHON ?= python3
 PYTEST ?= pytest
 IFS_OUT ?= build/cove-x86_64.ifs
 REPORT_OUT ?= out/report.html
+SCRATCH := $(CURDIR)/.scratch
+SCRATCH_TMP := $(SCRATCH)/tmp
+# Either layout the ticket accepts; the first one that exists wins.
+QNX_ENV := $(firstword $(wildcard /home/pancho/qnx800/qnxsdp-env.sh /qnxsdp-env.sh))
 
 help:
 	@echo "Targets:"
 	@echo "  make check-fast   - Syntax check + unit tests (<10s, no QEMU required)"
-	@echo "  make check-full   - check-fast + integration tests (QNX IFS + live QEMU when built)"
+	@echo "  make check-full   - check-fast + live integration tests (needs QNX SDP + QEMU)"
 	@echo "  make demo-smoke   - Run disclosed ?demo=1 fixture check"
 	@echo "  make build-ifs    - Build QNX 8.0 x86_64 IFS image via scripts/build_ifs.sh"
 	@echo "  make clean        - Remove build/ and out/ artifacts"
 
-check-fast:
+# Every pytest run stages under .scratch/, so nothing probes /tmp or an external
+# dir. A symlinked .scratch (or .scratch/tmp) is refused, never followed.
+ensure-scratch:
+	@if [ -L "$(SCRATCH)" ]; then \
+		echo "cove: refusing to run: $(SCRATCH) is a symlink outside the checkout" >&2; \
+		exit 1; \
+	fi
+	@mkdir -p "$(SCRATCH_TMP)"
+	@if [ -L "$(SCRATCH_TMP)" ] || [ ! -d "$(SCRATCH_TMP)" ]; then \
+		echo "cove: refusing to run: $(SCRATCH_TMP) is not a real directory" >&2; \
+		exit 1; \
+	fi
+
+check-fast: ensure-scratch
 	@$(PYTHON) -m compileall -q src tests
 	@if ls tests/unit/test_*.py >/dev/null 2>&1; then \
-		PYTHONPATH=src $(PYTEST) -q tests/unit; \
+		TMPDIR="$(SCRATCH_TMP)" TEMP="$(SCRATCH_TMP)" TMP="$(SCRATCH_TMP)" \
+		PYTHONPATH=src $(PYTEST) tests/unit; \
 	else \
 		echo "check-fast: no unit tests yet (scaffold only)"; \
 	fi
 
+# Fail closed on a missing prerequisite: pytest would skip the live suite and the
+# gate would report success with 0 integration tests ever run.
 check-full: check-fast
+	@missing=""; \
+	if [ -z "$(QNX_ENV)" ]; then \
+		missing="$$missing QNX SDP (/home/pancho/qnx800/qnxsdp-env.sh)"; \
+	fi; \
+	command -v qemu-system-x86_64 >/dev/null 2>&1 || \
+		missing="$$missing qemu-system-x86_64"; \
+	if [ -n "$$missing" ]; then \
+		echo "check-full: missing prerequisite(s):$$missing" >&2; \
+		echo "check-full: the live QNX 8.0 suite would skip, so this gate would" \
+			"pass with 0 live tests" >&2; \
+		echo "check-full: install the above, or run 'make check-fast' for the" \
+			"host-only gate" >&2; \
+		exit 1; \
+	fi
 	@if ls tests/integration/test_*.py >/dev/null 2>&1; then \
-		PYTHONPATH=src $(PYTEST) -q tests/integration; \
+		TMPDIR="$(SCRATCH_TMP)" TEMP="$(SCRATCH_TMP)" TMP="$(SCRATCH_TMP)" \
+		PYTHONPATH=src $(PYTEST) tests/integration; \
 	else \
 		echo "check-full: no integration tests yet (scaffold only)"; \
 	fi
