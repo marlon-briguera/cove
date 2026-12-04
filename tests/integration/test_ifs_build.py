@@ -21,7 +21,15 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-QNX_SDP = Path("/home/pancho/qnx800")
+# Same knob, default and regular-file rule as the Makefile. A blank QNX_SDP is
+# refused, never read as the filesystem root; only an unset one gets the default.
+SDP_ENV = os.environ.get("QNX_SDP")
+if SDP_ENV is None:
+    QNX_SDP = Path("/home/pancho/qnx800")
+elif SDP_ENV.strip():
+    QNX_SDP = Path(SDP_ENV)
+else:
+    QNX_SDP = Path("/cove-refused-empty-QNX_SDP")
 BUILD_SCRIPT = ROOT / "scripts" / "build_ifs.sh"
 IFS_PATH = ROOT / "build" / "cove-x86_64.ifs"
 

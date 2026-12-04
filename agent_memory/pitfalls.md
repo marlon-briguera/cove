@@ -213,3 +213,62 @@ Append-only log of non-obvious failures, environment gotchas, and verified worka
 - **Workaround:** declare `int cove_collect_gcov(int, uint32_t);` and the static
   flag above the destructor; set the flag at the top of the real function so an
   explicit fixture flush suppresses the exit hook.
+
+## [symbolizer] gcov counts a closing brace the scanner calls non-executable (2026-12-04)
+- **Symptom:** a fresh live `apply` made the very next `plan` report
+  `~ fixtures/hal_qnx.c:45` (the closing brace of `main()`) as stale.
+- **Root Cause:** `ntox86_64-gcov` emits a count for an instrumented function's
+  closing `}`; the scanner excludes braces, so `apply` promoted line 45 into the
+  lock and `reconcile` then called it stale (not in the scanner's executable set).
+- **Fix:** `symbolizer._executable_lines` filters every gcov body through
+  `scanner.scan_executable_lines` before the harvest is built, so a promoted
+  harvest can only contain lines the planner considers executable. The filter
+  reads gcov's own annotated body (the text the counts were compiled from), never
+  a same-named file in the tree, so a deleted/edited source cannot drop a count.
+- **Workaround (none needed):** the pre-fix fail-closed assertion is gone; the
+  roundtrip test now asserts `[PASS]`.
+
+## [tests] A live `apply` needs a seeded IFS to reach `[PASS]` on this fixture (2026-12-04)
+- **Symptom:** originally T-007 criterion 5 was written up as unreachable:
+  apply then plan printed `[DRIFT]` with `! fixtures/hal_qnx.c:57`.
+- **Root Cause:** criterion 2 requires the `never-hit-qnx-only` seed at line 57,
+  and `reconcile` flags *every* executable QNX-only line with 0 hits as `!`
+  regardless of the lock. A single stable harvest records `57: 0`, so no applied
+  lock can pass.
+- **Resolution:** bake `COVE_FLAKY_SEED=1` into a `.scratch/` variant IFS so
+  *both* boots hit line 57. The image stays deterministic (identical harvest on
+  every boot), every executable QNX-only line is covered, and the real
+  apply -> plan -> undo roundtrip reaches `[PASS]` without touching the seeded
+  drift fixture or its lock. The 4-class drift proof still uses the stable
+  `build/cove-x86_64.ifs`, unchanged.
+
+## [tests] A single `--ifs` cannot make a dual-harvest disagree (2026-12-04)
+- **Symptom:** the "injected flaky seed" criterion reads as if one live
+  `--ifs` run could yield UNSTABLE; it cannot.
+- **Root Cause:** `_live_harvests` boots the *same* image twice, and
+  `fixtures/hal_qnx.c` is deterministic per image. The flaky branch only fires
+  when the guest env has `COVE_FLAKY_SEED`, which is baked into an IFS.
+- **Workaround:** prove the catch two ways — (1) no seam: one real stable boot
+  plus one real seeded boot, `reconcile`d directly to `UNSTABLE`; (2) CLI:
+  run **unmodified** `python3 -m cove` processes with a per-run
+  `qemu-system-x86_64` PATH shim that asserts the CLI passed the expected
+  `-kernel <stable>` and swaps in the seeded image on even boots. No Python seam.
+
+## [tests] `mkifs` drops a `.gcno` for a variant IFS in a mkdtemp dir (2026-12-04)
+- **Symptom:** `cove plan --ifs <run>/seeded.ifs` failed with
+  `missing gcov notes for --ifs ... expected <run>/seeded.gcno`.
+- **Root Cause:** `__main__._notes_beside` resolves `<ifs>.gcno` or
+  `hal_qnx.gcno` *beside* the image; a variant living in a per-run dir has
+  neither, though both runs share build-identical notes.
+- **Workaround:** after `mkifs`, copy `build/hal_qnx.gcno` to
+  `<run>/seeded.gcno`. Only the guest startup env changed, so notes are identical.
+
+## [make] A second `-q` hides pytest's pass/fail summary (2026-12-04)
+- **Symptom:** `make check-full` printed only dots and exited 0; no
+  `N passed in Xs` line, so the gate's evidence was invisible.
+- **Root Cause:** `pyproject.toml` already sets `addopts = "-q ..."`, and the
+  Makefile added another `-q`; pytest reads `-qq` as "quiet twice", which drops
+  the summary line entirely.
+- **Workaround:** do not pass `-q` from the Makefile. Give the target the
+  prerequisite check and the `TMPDIR`/`TEMP`/`TMP` exports instead, and let
+  pytest's configured verbosity stand.

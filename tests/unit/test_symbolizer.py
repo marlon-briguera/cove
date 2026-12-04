@@ -47,7 +47,8 @@ def _gcov_text(counts: dict[int, str] | None = None, *, source: str = "fixtures/
         "-:    0:Runs:1",
     ]
     for number in range(1, len(SAMPLE_SOURCE.splitlines()) + 1):
-        rows.append(f"{counts.get(number, '-'):>9}:{number:>5}:line {number}")
+        body = SAMPLE_SOURCE.splitlines()[number - 1]
+        rows.append(f"{counts.get(number, '-'):>9}:{number:>5}:{body}")
     return "\n".join(rows) + "\n"
 
 
@@ -178,6 +179,76 @@ def test_gcov_mode_builds_a_canonical_sorted_harvest(tmp_path: Path) -> None:
         cwd_check=lambda cwd: cwd.is_relative_to((target / ".scratch").resolve())
         and cwd.name == "obj",
     )
+
+
+def test_gcov_harvest_drops_counted_lines_the_scanner_calls_non_executable(
+    tmp_path: Path,
+) -> None:
+    """gcov counts closing braces; the scanner does not, so neither may a harvest.
+
+    A counted line 5 (``}``) and 8 (``{``) would otherwise be promoted into the
+    lock as a stale line the moment ``apply`` writes it.
+    """
+    target = _repo(tmp_path)
+    gcno = target / "fixtures" / "hal.gcno"
+    gcno.write_bytes(_gcno_bytes(target / "qnx_agent"))
+    gcov = _gcov_stub(
+        tmp_path, {1: "1", 3: "1", 4: "1", 5: "1", 8: "1", 12: "1"}
+    )
+
+    harvest = symbolize_frame(
+        _frame(), mode="gcov", gcno=gcno, source_root=target, gcov=gcov
+    )
+
+    assert harvest.lines == {"fixtures/hal.c": {1: 1, 3: 1, 4: 1, 12: 1}}
+
+
+def test_gcov_harvest_fails_closed_when_every_line_is_non_executable(
+    tmp_path: Path,
+) -> None:
+    """A body with only braces has no executable line: an empty harvest, not data."""
+    target = _repo(tmp_path)
+    gcno = target / "fixtures" / "hal.gcno"
+    gcno.write_bytes(_gcno_bytes(target / "qnx_agent"))
+    (tmp_path / "braces.gcov").write_text(
+        "-:    0:Source:fixtures/hal.c\n"
+        "-:    1:{\n"
+        "    3:    2:}\n"
+        "-:    3:{\n"
+        "    1:    4:}\n",
+        encoding="utf-8",
+    )
+    gcov = _tool(tmp_path, "ntox86_64-gcov", f"cat '{tmp_path / 'braces.gcov'}'")
+
+    with pytest.raises(RunnerError) as raised:
+        symbolize_frame(
+            _frame(), mode="gcov", gcno=gcno, source_root=target, gcov=gcov
+        )
+
+    assert raised.value.code == "ERR_GCOV"
+
+
+def test_gcov_harvest_filters_by_the_source_gcov_annotated_not_the_repo_copy(
+    tmp_path: Path,
+) -> None:
+    """Counts were compiled from the recorded source; the tree may have moved on."""
+    target = _repo(tmp_path)
+    # The disk copy now has a brace at 9, the annotated body has code there.
+    (target / "fixtures" / "hal.c").write_text(
+        SAMPLE_SOURCE.replace("    if (channel < 0) {", "    }", 1),
+        encoding="utf-8",
+    )
+    gcno = target / "fixtures" / "hal.gcno"
+    gcno.write_bytes(_gcno_bytes(target / "qnx_agent"))
+    gcov = _gcov_stub(tmp_path, {1: "1", 5: "1", 9: "1"})
+
+    harvest = symbolize_frame(
+        _frame(), mode="gcov", gcno=gcno, source_root=target, gcov=gcov
+    )
+
+    # gcov's body still says line 9 is code, so its count is kept; line 5 is a
+    # brace there and dropped, whatever the repo copy now says.
+    assert harvest.lines == {"fixtures/hal.c": {1: 1, 9: 1}}
 
 
 def test_gcov_staging_lives_under_scratch_and_is_cleaned(
@@ -841,11 +912,61 @@ def test_unknown_mode_is_rejected(tmp_path: Path) -> None:
     reason="QNX SDP host tools not installed",
 )
 def test_real_ntox86_64_gcov_is_discoverable() -> None:
-    found = symbolizer.find_tool("ntox86_64-gcov")
+    found = symbolizer.find_tool("ntox86_64-gcov", sdp=symbolizer.QNX_SDP)
 
     assert found is not None
     assert Path(found).name == "ntox86_64-gcov"
     assert Path(found).is_file()
+
+
+def test_find_tool_honours_qnx_sdp_when_sdp_is_not_passed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A non-default SDK on QNX_SDP, with no host tool anywhere on PATH.
+    sdk = tmp_path / "fake-sdk"
+    tool = sdk / "host" / "linux" / "x86_64" / "usr" / "bin" / "ntox86_64-gcov"
+    tool.parent.mkdir(parents=True)
+    tool.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    tool.chmod(0o755)
+    empty = tmp_path / "empty-path"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    monkeypatch.setenv("QNX_SDP", str(sdk))
+
+    assert symbolizer.find_tool("ntox86_64-gcov") == str(tool.resolve())
+    assert symbolizer.find_tool("ntox86_64-addr2line") is None
+
+
+def test_find_tool_a_trailing_space_qnx_sdp_is_not_the_real_sdk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The raw value is used as the path, so '/sdk ' is not silently '/sdk'.
+    sdk = tmp_path / "fake-sdk"
+    tool = sdk / "host" / "linux" / "x86_64" / "usr" / "bin" / "ntox86_64-gcov"
+    tool.parent.mkdir(parents=True)
+    tool.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    tool.chmod(0o755)
+    empty = tmp_path / "empty-path"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    monkeypatch.setenv("QNX_SDP", f"{sdk} ")
+
+    assert symbolizer._default_sdp() == Path(f"{sdk} ")
+    assert symbolizer.find_tool("ntox86_64-gcov") is None
+
+
+def test_find_tool_a_blank_qnx_sdp_is_not_the_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Blank means "no SDK", never a silent fall back to /home/pancho/qnx800.
+    empty = tmp_path / "empty-path"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    monkeypatch.setenv("QNX_SDP", "   ")
+
+    assert symbolizer.find_tool("ntox86_64-gcov") is None
+    with pytest.raises(ValueError, match="QNX_SDP is set but blank"):
+        symbolizer._tool("ntox86_64-gcov", None)
 
 
 def test_paths_outside_the_source_root_are_rejected_not_keyed(

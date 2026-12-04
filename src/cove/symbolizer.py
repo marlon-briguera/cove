@@ -21,6 +21,7 @@ from pathlib import Path
 from cove.framing import FramePayload
 from cove.models import Harvest, _repo_root, _scratch_dir, sha256_file
 from cove.runner import RunnerError
+from cove.scanner import scan_executable_lines
 
 QNX_SDP = Path("/home/pancho/qnx800")
 _HOST_GLOB = ("host", "*", "*", "usr", "bin")
@@ -36,7 +37,21 @@ _LOCATION = re.compile(r"^(?P<file>.+?):(?P<line>\d+)(?:\s+\(discriminator\s+\d+
 _TOOL_TIMEOUT_S = 60
 
 
-def find_tool(name: str, *, sdp: Path = QNX_SDP) -> str | None:
+def _default_sdp() -> Path | None:
+    """``QNX_SDP`` from the environment, defaulting only when it is unset.
+
+    An explicitly blank ``QNX_SDP`` names no SDK at all (``None``): it is never
+    silently read as the default SDP or as the current directory.
+    """
+    value = os.environ.get("QNX_SDP")
+    if value is None:
+        return QNX_SDP
+    # strip() only decides whether the value is blank; the path keeps the raw
+    # text so 'QNX_SDP=/sdk ' cannot silently match '/sdk'.
+    return Path(value) if value.strip() else None
+
+
+def find_tool(name: str, *, sdp: Path | None = None) -> str | None:
     """Locate a QNX host tool on ``PATH`` or in the SDP's ``host/*/*/usr/bin``.
 
     The result is absolute: host tools run with cwd=.scratch/, so a relative
@@ -47,7 +62,10 @@ def find_tool(name: str, *, sdp: Path = QNX_SDP) -> str | None:
         # absolute(), not abspath(): abspath lexically collapses 'bin/..' even
         # when 'bin' is a symlink, which would miss the real tool.
         return str(Path(found).absolute())
-    for candidate in sorted(sdp.glob("/".join(_HOST_GLOB) + f"/{name}")):
+    directory = sdp if sdp is not None else _default_sdp()
+    if directory is None:
+        return None
+    for candidate in sorted(directory.glob("/".join(_HOST_GLOB) + f"/{name}")):
         if candidate.is_file():
             return str(Path(candidate).absolute())
     return None
@@ -73,9 +91,13 @@ def _tool(name: str, override: str | Path | None) -> str:
         return str(Path(found).absolute())
     found = find_tool(name)
     if found is None:
-        raise ValueError(
-            f"{name} not found on PATH or under {QNX_SDP}/host/*/*/usr/bin"
+        directory = _default_sdp()
+        where = (
+            f"{directory}/host/*/*/usr/bin"
+            if directory is not None
+            else "an SDP (QNX_SDP is set but blank)"
         )
+        raise ValueError(f"{name} not found on PATH or under {where}")
     return found
 
 
@@ -202,11 +224,26 @@ def _stage_sources(
         shutil.copyfile(source_root / relative, destination)
 
 
+def _executable_lines(source_texts: dict[int, str]) -> set[int]:
+    """Lines of gcov's own annotated body that the scanner calls code.
+
+    gcov counts a closing brace of a function; the scanner excludes braces, so a
+    harvest that kept them would promote a stale line on the very next ``apply``.
+    The body carries its own source text, so the filter can never follow a
+    same-named file elsewhere.
+    """
+    text = "\n".join(
+        source_texts.get(line, "") for line in range(1, max(source_texts) + 1)
+    )
+    return scan_executable_lines(text)
+
+
 def _parse_gcov(
     text: str, source_root: Path, comp_dir: Path | None = None
 ) -> dict[str, dict[int, int]]:
     """Turn gcov's ``.gcov`` body into sorted canonical line counts."""
-    lines: dict[str, dict[int, int]] = {}
+    sources: dict[str, dict[int, str]] = {}
+    counts: dict[str, dict[int, int]] = {}
     current: str | None = None
     for raw in text.splitlines():
         match = _GCOV_ROW.match(raw)
@@ -220,11 +257,24 @@ def _parse_gcov(
                     path.removeprefix("Source:"), source_root, comp_dir
                 )
             continue
-        hits = _count(match.group(1))
-        if hits is None or current is None:
+        if current is None:
             continue
-        lines.setdefault(current, {})[number] = hits
-    return {file: dict(sorted(counts.items())) for file, counts in sorted(lines.items())}
+        # The annotated body reproduces the source line verbatim, colons included.
+        sources.setdefault(current, {})[number] = raw.split(":", 2)[2]
+        hits = _count(match.group(1))
+        if hits is not None:
+            counts.setdefault(current, {})[number] = hits
+    lines: dict[str, dict[int, int]] = {}
+    for file, hits_by_line in counts.items():
+        executable = _executable_lines(sources[file])
+        kept = {
+            line: hits for line, hits in hits_by_line.items() if line in executable
+        }
+        # An empty file entry is not a harvest: omit it so an all-filtered body
+        # leaves {} and fails closed as ERR_GCOV instead of masquerading as data.
+        if kept:
+            lines[file] = kept
+    return {file: dict(sorted(entry.items())) for file, entry in sorted(lines.items())}
 
 
 def _fixture_digest(lines: dict[str, dict[int, int]], source_root: Path) -> str:
