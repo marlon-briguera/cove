@@ -170,6 +170,85 @@ static void common(void)
     assert scan_executable_lines(source) == {3, 5}
 
 
+def test_directive_after_multiline_block_comment() -> None:
+    source = """\
+#ifdef /* comment
+*/ __QNX__
+    qnx_only();
+#endif
+"""
+    assert scan_qnx_only_lines(source) == {3}
+    assert scan_executable_lines(source) == {3}
+
+
+def test_comment_only_continuation_line_is_not_code() -> None:
+    source = """\
+#ifdef __QNX__
+    qnx(); \\
+    /* comment only */
+#endif
+"""
+    assert scan_qnx_only_lines(source) == {2}
+    assert scan_executable_lines(source) == {2}
+
+
+def test_octal_zero_literal_is_false() -> None:
+    source = """\
+#if 00
+    never();
+#elif defined(__QNX__)
+    qnx_branch();
+#endif
+"""
+    assert scan_qnx_only_lines(source) == {4}
+
+
+def test_macro_defined_to_zero_is_not_truthy() -> None:
+    source = """\
+#if defined(__QNX__) || (defined(FEATURE) && !FEATURE)
+    maybe();
+#endif
+"""
+    assert scan_qnx_only_lines(source) == set()
+
+
+def test_nested_branch_inherits_outer_constraints() -> None:
+    source = """\
+#ifdef FEATURE
+#if defined(A)
+    a_branch();
+#elif !defined(FEATURE) && defined(__QNX__)
+    unreachable();
+#endif
+#endif
+"""
+    assert scan_qnx_only_lines(source) == set()
+
+
+def test_elif_after_opaque_guard_remains_qnx_only() -> None:
+    source = """\
+#if LEVEL == 1
+    level_one();
+#elif defined(__QNX__)
+    qnx_elif();
+#endif
+"""
+    assert scan_qnx_only_lines(source) == {4}
+
+
+def test_multiline_function_prototype_is_not_code() -> None:
+    source = """\
+#ifdef __QNX__
+int helper(
+    void
+);
+qnx_call();
+#endif
+"""
+    assert scan_qnx_only_lines(source) == {5}
+    assert scan_executable_lines(source) == {5}
+
+
 def test_elif_after_exhaustive_branches_is_unreachable() -> None:
     source = """\
 #if defined(A)

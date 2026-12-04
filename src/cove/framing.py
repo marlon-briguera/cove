@@ -41,15 +41,17 @@ def _corrupt(message: str, lines: list[str]) -> FrameError:
 
 
 def _fields(lines: list[str], tail: list[str]) -> dict[str, str]:
-    if _START not in lines or _END not in lines:
+    starts = [i for i, line in enumerate(lines) if line == _START]
+    ends = [i for i, line in enumerate(lines) if line == _END]
+    if not starts or not ends:
         raise _corrupt("missing @@COVE_START@@/@@COVE_END@@ markers", tail)
-    if lines.count(_START) > 1:
+    if len(starts) > 1:
         raise _corrupt("nested or duplicate @@COVE_START@@ marker", tail)
-    start = lines.index(_START)
-    try:
-        end = lines.index(_END, start + 1)
-    except ValueError:
-        raise _corrupt("missing @@COVE_END@@ marker", tail) from None
+    if len(ends) > 1:
+        raise _corrupt("extra @@COVE_END@@ marker", tail)
+    start, end = starts[0], ends[0]
+    if end < start:
+        raise _corrupt("@@COVE_END@@ before @@COVE_START@@", tail)
 
     fields: dict[str, str] = {}
     for line in lines[start + 1 : end]:
@@ -57,9 +59,12 @@ def _fields(lines: list[str], tail: list[str]) -> dict[str, str]:
         if not match:
             continue
         name = match.group(1)
+        if name not in _REQUIRED:  # unrelated boot-log KEY=VALUE noise
+            continue
         if name in fields:
             raise _corrupt(f"duplicate frame field: {name}", tail)
         fields[name] = match.group(2)
+
     missing = [name for name in _REQUIRED if name not in fields]
     if missing:
         raise _corrupt(f"missing frame field(s): {', '.join(missing)}", tail)

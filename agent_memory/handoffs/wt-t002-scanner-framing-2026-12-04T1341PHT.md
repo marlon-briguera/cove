@@ -4,7 +4,7 @@
 - **Branch:** `wt/t002-scanner-framing`
 - **Date:** 2026-12-04T1341PHT
 - **Ticket:** `docs/tickets/T-002-preprocessor-and-frame-parser.md`
-- **Status:** review round 2 complete — all 8 CHANGES_REQUESTED findings fixed, awaiting re-review
+- **Status:** review round 3 complete — all 7 CHANGES_REQUESTED edge-case findings fixed, awaiting re-review
 
 ## Skills loaded
 
@@ -107,4 +107,36 @@ PYTHONPATH=src pytest -q tests/unit
   counted as executable.
 - `_logical_lines()` synthesizes text (no separator between spliced segments),
   so a token split by a continuation is joined exactly as the compiler would.
+
+## Review round 3 — CHANGES_REQUESTED edge cases (all 7)
+
+TDD: 10 regression tests added first, all RED for the stated reason, then the
+minimal implementation, then green.
+
+| # | Finding | Fix |
+|---|---|---|
+| 1 | Extra `@@COVE_END@@` | `_fields` collects every marker index; exactly one start and one end are required, and end must follow start, else `ERR_FRAME_CORRUPT`. |
+| 2 | Unrelated `KEY=VALUE` noise | Only the five required wire names are read; other `KEY=VALUE` lines (e.g. `CPU=0`, `CPU=1`) are ignored, so duplicate detection sees only real frame fields. |
+| 3 | Multi-line block comments before directives | `_logical_lines` now splices block comments across physical lines too (still backslash continuations), replacing them with spaces and keeping the physical `(start, count)` span, so `#ifdef /* c\n*/ __QNX__` parses. |
+| 4 | Comment-only continuation lines | New `_comment_only_lines()` drops physical lines whose only content is comment from both result sets. |
+| 5 | C integer literals / `defined(X) && !X` | `_literal()` uses `int(tok, 0)` (so `00` is false); macro assignments are tri-state `{undefined, 0, nonzero}`, so `defined(FEATURE)` and `!FEATURE` can both hold. Unknown valuation cap `_UNKNOWN_CAP=8` with 3 values each. |
+| 6 | Nested/opaque `#elif` reachability | Frames carry `enclosing` guard expressions plus negated `prior` branches; `_condition(guard, tokens)` evaluates only under those guards, so inner `#elif` inherits `#ifdef FEATURE`. `#elif` after an opaque `#if` is evaluated with the host able to skip the opaque branch, so `#elif defined(__QNX__)` stays QNX-only. |
+| 7 | Multi-line prototypes | `_prototype_lines()` joins a declaration start (`_PROTOTYPE_START`) with following physical lines up to `;` (bounded to 8 lines, no `{`/`}`), and excludes the full span from both sets. |
+
+### Verification (round 3)
+
+```text
+$ make check-fast      # 0.52s
+python3 -m compileall -q src tests            # exit 0
+PYTHONPATH=src pytest -q tests/unit
+......................................        [100%]
+38 passed
+
+$ make check-full
+check-full: no integration tests yet (scaffold only)
+```
+
+New limits (round 3): a declaration whose return type ends the first physical
+line (`static const char *\nname(void);`) is still executable, and enumeration
+is capped at 8 distinct unknown macros (3 values each) per conditional group.
 

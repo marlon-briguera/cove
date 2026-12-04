@@ -152,6 +152,41 @@ def test_unsupported_version_is_frame_corrupt() -> None:
     assert excinfo.value.code == "ERR_FRAME_CORRUPT"
 
 
+def test_extra_end_marker_after_frame_is_frame_corrupt() -> None:
+    raw = _frame(b"payload") + "@@COVE_END@@\n"
+
+    with pytest.raises(FrameError) as excinfo:
+        extract_frame(raw)
+
+    assert excinfo.value.code == "ERR_FRAME_CORRUPT"
+
+
+def test_end_marker_before_frame_is_frame_corrupt() -> None:
+    raw = "@@COVE_END@@\n" + _frame(b"payload")
+
+    with pytest.raises(FrameError) as excinfo:
+        extract_frame(raw)
+
+    assert excinfo.value.code == "ERR_FRAME_CORRUPT"
+
+
+def test_ignores_unrelated_wire_fields_in_interleaved_log() -> None:
+    payload = b"interleaved"
+    raw = (
+        "@@COVE_START@@\n"
+        "VERSION=1\n"
+        "CPU=0\n"
+        "MODE=gcov\n"
+        "CPU=1\n"
+        "SEQ=4\n"
+        f"PAYLOAD_BASE64={base64.b64encode(payload).decode('ascii')}\n"
+        f"CRC32={zlib.crc32(payload):08x}\n"
+        "@@COVE_END@@\n"
+    )
+
+    assert extract_frame(raw).payload == payload
+
+
 def test_decodes_with_kernel_log_between_fields() -> None:
     payload = b"interleaved"
     raw = (
