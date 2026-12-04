@@ -39,3 +39,13 @@ Append-only log of non-obvious failures, environment gotchas, and verified worka
 - **Root Cause:** Default `qemu64` CPU lacks features this SFT uses; startup needs the double-dot PCI form.
 - **Workaround:** `-cpu max` and `startup-x86 -D8250..115200 -zz`, plus `devc-ser8250 -u1 3f8,4` for `/dev/ser1`.
 
+## [qnx] Do not link -lsocket into the minimal IFS binary (2026-12-04)
+- **Symptom:** `coverage_resmgr` links, but the minimal image cannot exec it: `ldd:FATAL: Could not load library libsocket.so.4` before `main()`.
+- **Root Cause:** `-lsocket` records `libsocket.so.4` as a `DT_NEEDED` entry; the dynamic loader resolves it at startup even on code paths never taken.
+- **Workaround:** Keep `socket`/`connect`/`inet_pton` behind `dlopen("libsocket.so.4", RTLD_NOW)` + `dlsym()` in the `tcp` transport only. The minimal image keeps `/dev/ser1` and no `libsocket` dependency. A real TCP link still needs an image with `io-sock`, PCI and `/dev/random` (see ADR 0001).
+
+## [toolchain] qcc scratch escapes TMPDIR into /tmp (2026-12-04)
+- **Symptom:** `export TMPDIR=.scratch/tmp` still left `file*_qcc_*` directories in `/tmp` after every build.
+- **Root Cause:** qcc's driver names its scratch dir with glibc `tmpnam()`, which always returns `/tmp` and ignores `TMPDIR`.
+- **Workaround:** after exporting `TMPDIR`, re-exec under `unshare --user --map-root-user --mount` with `.scratch/tmp` bind-mounted over `/tmp`. Build then touches no host `/tmp` entry.
+

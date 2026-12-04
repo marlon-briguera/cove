@@ -18,12 +18,19 @@
     # 3f8/IRQ4 is COM1, which QEMU wires to -serial stdio.
     [pri=100] devc-ser8250 -u1 3f8,4
 
-    # Coverage collector: native ChannelCreate/MsgReceive/MsgReply server.
-    # Must be backgrounded: it serves forever, so a foreground entry would
-    # block the rest of the startup script.
+    # gcov must stay in RAM. Bare VAR=value lines export into the script env;
+    # `export` is not a command in a startup script.
+    GCOV_PREFIX=/dev/shmem
+    GCOV_PREFIX_STRIP=99
+
+    # Coverage collector: native pathname resource manager (resmgr_attach +
+    # dispatch_block) that also serves direct MsgSend clients on the same
+    # channel. Must be backgrounded: it serves forever, so a foreground entry
+    # would block the rest of the startup script.
     [pri=50] /proc/boot/coverage_resmgr &
 
-    # Seeded fixture under the fixed test sequence. It polls for the collector.
+    # Seeded fixture under the fixed test sequence. It polls for the collector,
+    # exercises open()/write() on /dev/coverage, then sends its harvest.
     [pri=40] /proc/boot/hal_qnx
 }
 

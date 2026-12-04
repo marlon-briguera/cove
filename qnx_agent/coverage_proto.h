@@ -13,11 +13,17 @@
 #define COVE_DEV_PATH "/dev/coverage"
 #define COVE_SER_PATH "/dev/ser1"
 
-/* Collector -> resmgr record types, one record per write(). */
-#define COVE_REC_CHUNK 'C' /* payload: raw .gcda bytes            */
-#define COVE_REC_PC 'P'    /* payload: 8-byte little-endian PC    */
-#define COVE_REC_SEQ 'S'   /* payload: 8-byte little-endian run id */
-#define COVE_REC_FLUSH 'F' /* payload: none; emits one frame      */
+/*
+ * Collector -> resmgr record types, one record per write()/MsgSend().
+ * Values sit above _IO_MAX (0x1FF) so the dispatch layer routes direct
+ * MsgSend() records to message_attach() instead of the resmgr I/O table.
+ * The 16-bit type doubles as the MsgSend message code (it is at offset 0).
+ */
+#define COVE_REC_BASE 0x300
+#define COVE_REC_CHUNK (COVE_REC_BASE + 0) /* payload: raw .gcda bytes      */
+#define COVE_REC_PC (COVE_REC_BASE + 1)    /* payload: 8-byte little-endian PC */
+#define COVE_REC_SEQ (COVE_REC_BASE + 2)   /* payload: 4-byte little-endian SEQ */
+#define COVE_REC_FLUSH (COVE_REC_BASE + 3) /* payload: none; emits one frame */
 
 /* Bounded RAM accumulation buffer (64 KiB of raw payload). */
 #define COVE_MAX_PAYLOAD (64u * 1024u)

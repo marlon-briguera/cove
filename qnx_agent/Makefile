@@ -25,6 +25,9 @@ $(BUILD):
 
 # Transport layer is deliberately NOT instrumented: one .gcda per harvest,
 # from the fixture only.
+#
+# -lsocket is intentionally NOT linked: the minimal cove.build image has no
+# io-sock. coverage_resmgr dlopen()s libsocket.so.4 only for --transport tcp.
 $(BUILD)/coverage_resmgr: coverage_resmgr.c coverage_proto.h | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ coverage_resmgr.c $(LDFLAGS)
 

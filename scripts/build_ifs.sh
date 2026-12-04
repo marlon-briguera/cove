@@ -23,7 +23,19 @@ fi
 source "$QNX_SDP/qnxsdp-env.sh"
 
 cd "$ROOT"
-mkdir -p build .scratch
+mkdir -p build .scratch/tmp
+
+# Keep every compiler/mkifs intermediate inside gitignored scratch. TMPDIR is
+# honoured by mkifs and the gcc/ld phases, but qcc's own driver scratch dir is
+# named with glibc tmpnam(), which always returns /tmp. Bind .scratch/tmp over
+# /tmp in a private mount namespace so nothing escapes scratch either way.
+export TMPDIR="$ROOT/.scratch/tmp"
+if [ -z "${COVE_TMP_ISOLATED:-}" ] && command -v unshare >/dev/null 2>&1 &&
+   unshare --user --map-root-user --mount true 2>/dev/null; then
+    exec env COVE_TMP_ISOLATED=1 unshare --user --map-root-user --mount \
+        bash -c 'mount --bind "$1" /tmp || exit 1; exec bash "$2"' _ \
+        "$ROOT/.scratch/tmp" "$ROOT/scripts/build_ifs.sh"
+fi
 
 # T-003 owns fixtures/hal_qnx.c. Until it lands, fall back to the spike fixture.
 if [ -f fixtures/hal_qnx.c ]; then

@@ -82,6 +82,33 @@ The `-finstrument-functions` path stays implemented in `collector_hooks.c`
 retained because it shares the same frame protocol, so switching backends is a
 one-line fixture change plus a host symbolizer mode, not a protocol change.
 
+## Transport: `/dev/ser1` ships; TCP is compiled in and opt-in
+
+The minimal `qnx_agent/cove.build` image ships **`/dev/ser1` as the default
+transport**. It contains no `pci-server`, no `io-sock` and no `vtnet` driver
+(measured on this host: `@@COVE_START@@` at 0.35 s and the complete frame at
+0.37-0.51 s wall clock from `qemu-system-x86_64` exec, versus ~1.2 s for the
+pci-server/io-sock/vtnet bring-up path this image dropped).
+
+The same `coverage_resmgr` binary also carries a TCP exporter
+(`--transport tcp` / `-t tcp` / `COVE_TRANSPORT=tcp`, host and port from
+`COVE_TCP_HOST` / `COVE_TCP_PORT`) emitting the identical
+`@@COVE_START@@ ... @@COVE_END@@` envelope. It resolves `libsocket.so.4` with
+`dlopen()` at run time instead of linking it, so the minimal image boots with
+no socket dependency (`ldd build/coverage_resmgr` shows only `libc` and
+`libgcc_s`). `tests/integration/test_ifs_build.py` rebuilds one image with
+`--transport tcp` and asserts the server selects TCP and fails closed (no frame
+silently leaks out over `/dev/ser1`) when no stack is present.
+
+Bringing up a real TCP link is **not** part of this image. Measured under QEMU,
+`io-sock` starts and creates `/dev/socket`, but only after `slogger2` and a
+`/dev/random` service (`random`, which needs `qcrypto`/`libcrypto` and
+`/etc/qcrypto.conf`) are running. Attaching the virtual NIC additionally needs
+`pci-server` plus the PCI hardware modules (`pci_hw-Intel_x86.so`,
+`pci_server-buscfg-generic.so`, ...), which then failed to load in this minimal
+IFS. A usable TCP target is therefore a **separate, larger image** (`io-sock` +
+PCI + crypto), not this minimal one. The binary needs no rebuild to use it.
+
 ## Consequences
 
 **Good**

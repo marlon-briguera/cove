@@ -78,6 +78,8 @@ static int send_record(int coid, uint16_t type, const void *data, size_t len)
     msg.type = type;
     if (len > 0) memcpy(msg.data, data, len);
 
+    /* The server replies with a zero-length EOK, or fails the send with
+     * MsgError(); a failed MsgSend returns -1 and leaves the reason in errno. */
     int32_t status = 0;
     if (MsgSend(coid, &msg, sizeof msg.type + len, &status, sizeof status) == -1)
         return -1;
@@ -97,6 +99,27 @@ int cove_send_pc(int coid, uint64_t pc)
 int cove_send_seq(int coid, uint32_t seq)
 {
     return send_record(coid, COVE_REC_SEQ, &seq, sizeof seq);
+}
+
+/*
+ * Pathname client: prove /dev/coverage exists in the QNX namespace and that
+ * open()/write() reach the same handler as MsgSend(). Writes a SEQ record,
+ * which the harvest overwrites later, so ordering does not matter.
+ */
+int cove_selftest_pathname(void)
+{
+    int fd = open(COVE_DEV_PATH, O_WRONLY);
+    if (fd < 0) return -1;
+
+    uint8_t rec[sizeof(uint16_t) + sizeof(uint32_t)];
+    uint16_t type = COVE_REC_SEQ;
+    uint32_t zero = 0;
+    memcpy(rec, &type, sizeof type);
+    memcpy(rec + sizeof type, &zero, sizeof zero);
+
+    ssize_t w = write(fd, rec, sizeof rec);
+    close(fd);
+    return (w == (ssize_t)sizeof rec) ? 0 : -1;
 }
 
 /* ---- gcov backend ----------------------------------------------------- */
@@ -136,8 +159,10 @@ static int find_gcda(const char *dir, char *out, size_t outsz, int depth)
  */
 int cove_collect_gcov(int coid, uint32_t seq)
 {
-    setenv("GCOV_PREFIX", COVE_GCOV_PREFIX, 1);
-    setenv("GCOV_PREFIX_STRIP", COVE_GCOV_STRIP, 1);
+    /* Fail fast: a rejected prefix would make libgcov write outside
+     * /dev/shmem, which the harvest must never do. */
+    if (setenv("GCOV_PREFIX", COVE_GCOV_PREFIX, 1) != 0) return -1;
+    if (setenv("GCOV_PREFIX_STRIP", COVE_GCOV_STRIP, 1) != 0) return -1;
     __gcov_dump();
 
     char path[512] = {0};
@@ -156,6 +181,9 @@ int cove_collect_gcov(int coid, uint32_t seq)
             break;
         }
     }
+    /* A truncated .gcda with a valid CRC32 would be accepted as a complete
+     * harvest, so never flush after a read error. */
+    if (ferror(f)) rc = -1;
     fclose(f);
     if (rc != 0) return rc;
 

@@ -20,6 +20,7 @@
 
 int cove_connect(void);
 int cove_collect_gcov(int coid, uint32_t seq);
+int cove_selftest_pathname(void);
 
 static int branchy(int x)
 {
@@ -61,11 +62,16 @@ int main(void)
         return 1;
     }
 
+    /* Exercise the pathname namespace, not just the direct channel. */
+    int path_rc = cove_selftest_pathname();
+    printf("cove_spike_fixture: pathname selftest rc=%d\n", path_rc);
+    fflush(stdout);
+
     int rc = cove_collect_gcov(coid, 1);
     if (rc != 0) {
         printf("cove_spike_fixture: flush failed rc=%d\n", rc);
         fflush(stdout);
     }
     ConnectDetach(coid);
-    return rc == 0 ? 0 : 1;
+    return (rc == 0 && path_rc == 0) ? 0 : 1;
 }
