@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterable
 from pathlib import Path
+from typing import TypeVar
 
 from cove.models import (
     DivergenceItem,
@@ -59,6 +60,24 @@ def _relative(file: str) -> str:
     return path.as_posix()
 
 
+_Entry = TypeVar("_Entry")
+
+
+def _normalize(declared: dict[str, _Entry]) -> dict[str, _Entry]:
+    """Key ``declared`` by canonical relative path, rejecting colliding spellings."""
+    normalized: dict[str, _Entry] = {}
+    for file, value in declared.items():
+        key = _relative(file)
+        if key in normalized:
+            raise ValueError(f"duplicate source path after normalization: {key!r}")
+        normalized[key] = value
+    return normalized
+
+
+def _raise(error: OSError) -> None:
+    raise error
+
+
 def _resolve(source_root: Path, file: str) -> Path:
     """Resolve ``file`` inside ``source_root``; ValueError if it escapes."""
     root = source_root.resolve()
@@ -72,7 +91,7 @@ def _discover(source_root: Path) -> list[str]:
     """Relative POSIX paths of every ``*.c`` file under ``source_root``, sorted."""
     root = source_root.resolve()
     found: list[str] = []
-    for dirpath, dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in os.walk(root, onerror=_raise):
         dirnames[:] = sorted(name for name in dirnames if name not in _SKIP_DIRS)
         found.extend(
             (Path(dirpath) / name).relative_to(root).as_posix()
@@ -101,6 +120,11 @@ def reconcile(
     source_files: Iterable[str] | None = None,
 ) -> PlanResult:
     """Gate on dual-harvest equality, then diff the stable harvest against ``lock``."""
+    # ``./src/hal.c`` and ``src/hal.c`` must land on the same key before any
+    # comparison, or an equivalent spelling reads as a divergence or a lost file.
+    run1 = Harvest(run1.mode, run1.fixture_sha256, _normalize(run1.lines))
+    run2 = Harvest(run2.mode, run2.fixture_sha256, _normalize(run2.lines))
+    lock = Lockfile(lock.schema_version, lock.fixture_sha256, _normalize(lock.files))
     divergences = _divergences(run1, run2)
     if divergences:
         # UNSTABLE blocks the diff: no drift or per-file counts are computed.
@@ -179,7 +203,13 @@ def reconcile(
                 )
         for line, hits in expected.items():
             if line not in executable:
-                file_drifts.append(DriftItem("stale", file, line, hits, None, False, ""))
+                file_drifts.append(
+                    DriftItem(
+                        "stale", file, line, hits, None,
+                        file in lock.files and line in lock.files[file].qnx_only_lines,
+                        "",
+                    )
+                )
         file_drifts.sort(key=lambda drift: (_DRIFT_ORDER.index(drift.drift_class), drift.line))
         drifts.extend(file_drifts)
 

@@ -1,6 +1,8 @@
 """Behaviour tests for the dual-harvest determinism gate and drift reconciler."""
 
 import errno
+import os
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -352,3 +354,59 @@ def test_file_filter_limits_drifts_and_totals(tmp_path: Path) -> None:
     # Run/QNX totals describe the whole harvest; the filter narrows the plan view.
     assert result.run1_total_hits == 13
     assert result.qnx_only_total == 8
+
+
+def test_equivalent_path_spellings_reconcile_on_one_canonical_key(tmp_path: Path) -> None:
+    root = _write_source(tmp_path, FILE, SOURCE)
+    run1 = _harvest({FILE: PASS_HITS})
+    run2 = _harvest({f"./{FILE}": PASS_HITS})
+    lock = _lock({**PASS_HITS, 18: 0, 20: 0}, file=f"./{FILE}")
+
+    result = reconcile(run1, run2, lock, root)
+
+    assert result.verdict == "PASS"
+    assert result.drifts == ()
+    assert [summary.file for summary in result.files] == [FILE]
+
+
+def test_duplicate_normalized_keys_in_one_map_are_rejected(tmp_path: Path) -> None:
+    root = _write_source(tmp_path, FILE, SOURCE)
+    observed = _harvest({FILE: PASS_HITS, f"./{FILE}": PASS_HITS})
+
+    with pytest.raises(ValueError):
+        reconcile(observed, observed, _lock(PASS_HITS), root)
+
+
+def test_directory_scan_error_propagates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _write_source(tmp_path, FILE, SOURCE)
+    observed = _harvest({FILE: PASS_HITS})
+
+    def deny_walk(
+        top: str, onerror: Callable[[OSError], object] | None = None, **kwargs: object
+    ) -> Iterator[tuple[str, list[str], list[str]]]:
+        if onerror is not None:
+            onerror(PermissionError(errno.EACCES, "denied", top))
+        return iter(())
+
+    walk: Callable[..., Iterator[tuple[str, list[str], list[str]]]] = deny_walk
+    monkeypatch.setattr(os, "walk", walk)
+
+    with pytest.raises(PermissionError):
+        reconcile(observed, observed, _lock(PASS_HITS), root)
+
+
+def test_deleted_qnx_only_line_stays_flagged_stale(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    gone = "src/gone.c"
+    observed = _harvest({gone: {9: 1}})
+    lock = _lock({9: 1}, file=gone, qnx_only=(9,))
+
+    result = reconcile(observed, observed, lock, root)
+
+    (drift,) = result.drifts
+    assert drift.drift_class == "stale"
+    assert drift.line == 9
+    assert drift.qnx_only is True
