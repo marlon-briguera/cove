@@ -213,3 +213,41 @@ Append-only log of non-obvious failures, environment gotchas, and verified worka
 - **Workaround:** declare `int cove_collect_gcov(int, uint32_t);` and the static
   flag above the destructor; set the flag at the top of the real function so an
   explicit fixture flush suppresses the exit hook.
+
+## [tests] A live `apply` never produces `[PASS]` on this fixture (2026-12-04)
+- **Symptom:** T-007 acceptance criterion 5 says apply then plan must print
+  `[PASS]`; the real run prints `[DRIFT]` with `! fixtures/hal_qnx.c:57` and
+  `~ fixtures/hal_qnx.c:45`, exit 1.
+- **Root Cause:** two independent, by-design facts. (1) Criterion 2 requires the
+  `never-hit-qnx-only` seed at line 57, so the stable harvest records `57: 0`;
+  `apply` copies that into the lock, and `reconcile` classifies *every*
+  executable QNX-only line with 0 hits as `!` drift regardless of the lock.
+  (2) Live gcov counts the closing brace of `main()` (line 45); the scanner calls
+  that line executable but `fixtures/coverage.lock` omits it (as does the cached
+  demo harvest), so a freshly applied lock immediately self-reports a stale line.
+- **Workaround:** the integration test asserts the true, fail-closed outcome
+  (`[DRIFT]`, exit 1, both lines, 0 `-`/`+`); it does not weaken the OMTM seeds to
+  manufacture a `[PASS]`. A real green roundtrip needs a lockfile whose every
+  executable QNX-only line is intentionally hit, i.e. a different fixture, not
+  this acceptance suite.
+
+## [tests] The flaky IFS must also carry a `.gcno` beside it (2026-12-04)
+- **Symptom:** `cove plan --ifs .scratch/cove-flaky.ifs` failed with
+  `missing gcov notes for --ifs ... expected .scratch/cove-flaky.gcno`.
+- **Root Cause:** `__main__._notes_beside` resolves `<ifs>.gcno` or
+  `hal_qnx.gcno` *beside* the image; a variant IFS living under `.scratch/` has
+  neither, even though the two runs are the same source and notes.
+- **Workaround:** after `mkifs`, copy `build/hal_qnx.gcno` next to the variant
+  (`FLAKY_IFS.with_suffix(".gcno")`). Notes are build-identical because the
+  variant only changes the guest startup-script env.
+
+## [tests] A single `--ifs` cannot make a dual-harvest disagree (2026-12-04)
+- **Symptom:** the "injected flaky seed" criterion reads as if one live
+  `--ifs` run could yield UNSTABLE; it cannot.
+- **Root Cause:** `_live_harvests` boots the *same* image twice, and
+  `fixtures/hal_qnx.c` is deterministic per image. The flaky branch only fires
+  when the guest env has `COVE_FLAKY_SEED`, which is baked into an IFS.
+- **Workaround:** prove the catch two ways — (1) no seam: one real stable boot
+  plus one real `.scratch/` flaky boot, `reconcile`d directly to `UNSTABLE`;
+  (2) CLI: patch `cove.__main__.run_qemu_harvest` to route the two real boots to
+  the two images (the seam picks *which* real QEMU runs; both are genuine).
