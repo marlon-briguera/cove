@@ -40,13 +40,18 @@ def test_blank_qnx_sdp_is_refused_not_defaulted(tmp_path: Path) -> None:
         assert "QNX SDP not found" in result.stderr, result.stderr
 
 
-def test_make_check_full_refuses_a_space_padded_qnx_sdp() -> None:
+def test_make_check_full_refuses_a_space_padded_qnx_sdp(tmp_path: Path) -> None:
     # Make's strip/wildcard would drop the spaces and accept '/sdk ' as '/sdk',
-    # letting the live gate pass with every integration test skipped.
+    # letting the live gate pass with every integration test skipped. A fake SDK
+    # keeps this independent of any host install.
+    fake_sdk = tmp_path / "sdk"
+    fake_sdk.mkdir()
+    (fake_sdk / "qnxsdp-env.sh").write_text("", encoding="utf-8")
+    padded = f" {fake_sdk}"
     result = subprocess.run(
         ["make", "-o", "check-fast", "check-full"],
         cwd=ROOT,
-        env={**os.environ, "QNX_SDP": " /home/pancho/qnx800"},
+        env={**os.environ, "QNX_SDP": padded},
         capture_output=True,
         text=True,
         timeout=120,
@@ -54,7 +59,23 @@ def test_make_check_full_refuses_a_space_padded_qnx_sdp() -> None:
 
     assert result.returncode != 0, result.stdout
     assert "QNX SDP" in result.stderr, result.stderr
-    assert "QNX_SDP=' /home/pancho/qnx800'" in result.stderr, result.stderr
+    assert f"QNX_SDP='{padded}'" in result.stderr, result.stderr
+
+
+def test_make_refuses_a_command_line_qnx_sdp(tmp_path: Path) -> None:
+    # GNU Make strips whitespace from command-line assignments before export, so a
+    # padded QNX_SDP= would arrive clean and the gate would pass. Refuse the origin.
+    result = subprocess.run(
+        ["make", "-o", "check-fast", "check-full", f"QNX_SDP={tmp_path}/sdk "],
+        cwd=ROOT,
+        env={k: v for k, v in os.environ.items() if k != "QNX_SDP"},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert result.returncode != 0, result.stdout
+    assert "QNX_SDP must be passed via the environment" in result.stderr, result.stderr
 
 
 def test_scratch_outside_the_checkout_scratch_is_refused(tmp_path: Path) -> None:

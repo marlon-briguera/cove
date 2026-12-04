@@ -19,7 +19,7 @@ Add end-to-end live QNX 8.0 x86_64 QEMU integration tests proving all hackathon 
 - [x] Live `cove plan --ifs build/cove-x86_64.ifs --lock fixtures/coverage.lock --html .scratch/live.html` completes in `<10s` and detects 100% of all 4 seeded drift classes (exit `1`).
 - [x] 10 consecutive live QEMU dual-harvest runs produce `0` false `UNSTABLE` verdicts.
 - [x] Injected flaky seed triggers `UNSTABLE` with exit `1` (100% catch rate), verified through **unmodified** `python3 -m cove plan` *and* `python3 -m cove apply` subprocesses (PATH shim, no Python seam).
-- [x] `make check-full` passes cleanly (302 unit + 9 integration) and fails closed if the QNX SDP or QEMU is missing.
+- [x] `make check-full` passes cleanly (303 unit + 9 integration) and fails closed if the QNX SDP or QEMU is missing.
 - [x] Live apply -> `[PASS]` -> undo roundtrip: byte-for-byte restore.
 
 ### Out of Scope
@@ -112,3 +112,25 @@ $ HOME=/home/pancho make check-full
 
 Negative paths all exit non-zero with the diagnostic, verified at this commit:
 `QNX_SDP=' /home/pancho/qnx800'`, `QNX_SDP='/home/pancho/qnx800 '`, `QNX_SDP=''`.
+
+## Round 6 — Sol 6.2 CHANGES_REQUESTED (014e1dd), all three fixed
+
+| # | Finding | Fix |
+| :-- | :--- | :--- |
+| 1 | A command-line `QNX_SDP='/sdk '` override was silently stripped by GNU Make before `export`, so the shell-side check never saw the padding | `Makefile` errors out on `ifeq ($(origin QNX_SDP), command line)` with a message telling callers to pass it via the environment (`QNX_SDP=/path make check-full`). Regression test `test_make_refuses_a_command_line_qnx_sdp`. |
+| 2 | The shell test `[ ! -f "$$QNX_SDP/qnxsdp-env.sh" ]` read an empty `QNX_SDP` as `/qnxsdp-env.sh` | The test is now `[ -z "$$QNX_SDP" ] || [ ! -f "$$QNX_SDP/qnxsdp-env.sh" ]`, so an empty value is refused unconditionally. |
+| 3 | `test_make_check_full_refuses_a_space_padded_qnx_sdp` depended on the host `/home/pancho/qnx800`, so it could not fail on a host without the SDK | The test builds a fake SDK under `tmp_path` with a regular `qnxsdp-env.sh` and passes `QNX_SDP=' <fake_sdk>'`. Verified red at `9d66f53` on both new tests. |
+
+### Verification (Round 6)
+```
+$ make check-fast
+303 passed in 15.29s
+
+$ HOME=/home/pancho make check-full
+303 passed in 15.26s
+9 passed in 32.75s
+```
+
+Negative paths all exit non-zero with the diagnostic, verified at this commit:
+env `QNX_SDP=' /home/pancho/qnx800'`, `QNX_SDP='/home/pancho/qnx800 '`, `QNX_SDP=''`,
+and command-line `make check-full QNX_SDP=/home/pancho/qnx800` (refused by origin).
