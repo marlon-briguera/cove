@@ -11,6 +11,7 @@ Two backends:
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import shutil
 import subprocess
@@ -18,7 +19,7 @@ import tempfile
 from pathlib import Path
 
 from cove.framing import FramePayload
-from cove.models import Harvest, sha256_file
+from cove.models import Harvest, _repo_root, _staging_dir, sha256_file
 from cove.runner import RunnerError
 
 QNX_SDP = Path("/home/pancho/qnx800")
@@ -30,6 +31,9 @@ _GCOV_ROW = re.compile(r"^\s*([^:]+):\s*(\d+):")
 _STR = re.compile(rb"[\x20-\x7e]{1,512}?\.(?:c|h)")
 _COUNT = re.compile(r"^(\d+(?:\.\d+)?)([kMG]?)\*?$")
 _SUFFIX = {"k": 1_000, "M": 1_000_000, "G": 1_000_000_000}
+# addr2line >= 2.30 appends " (discriminator N)" to a location.
+_LOCATION = re.compile(r"^(?P<file>.+?):(?P<line>\d+)(?:\s+\(discriminator\s+\d+\))?$")
+_TOOL_TIMEOUT_S = 60
 
 
 def find_tool(name: str, *, sdp: Path = QNX_SDP) -> str | None:
@@ -67,32 +71,59 @@ def _count(token: str) -> int | None:
     return int(round(float(match.group(1)) * _SUFFIX.get(match.group(2), 1)))
 
 
-def _repo_relative(path: str, source_root: Path) -> str | None:
-    """Map a compiler/addr2line recorded path onto a repo-relative key, or None."""
-    cleaned = path.strip()
-    root = source_root.resolve()
-    # .gcno stores whatever the compiler was told: "../fixtures/x.c", "./x.c".
-    while cleaned.startswith(("../", "./")):
-        cleaned = cleaned[3:] if cleaned.startswith("../") else cleaned[2:]
-    candidate = Path(cleaned)
-    if not candidate.is_absolute():
-        candidate = root / cleaned
+def _gcno_comp_dir(gcno: Path) -> Path | None:
+    """The DW_AT_comp_dir .gcno records first, or None when it cannot be read.
+
+    .gcno starts with magic, version and stamp (12 bytes) then a run of
+    ``u32 length + bytes`` strings; the first absolute one is the compile dir
+    (the notes also carry an empty string first on gcc 12).
+    """
     try:
-        candidate = candidate.resolve()
-    except OSError:  # pragma: no cover - unresolvable symlink loops
+        data = gcno.read_bytes()
+    except OSError:  # pragma: no cover - caller already checked is_file()
         return None
-    if candidate.is_file():
+    offset = 12
+    for _ in range(4):
+        if offset + 4 > len(data):
+            return None
+        length = int.from_bytes(data[offset : offset + 4], "little")
+        if length > 4096 or offset + 4 + length > len(data):
+            return None
+        text = data[offset + 4 : offset + 4 + length].decode(
+            "utf-8", "replace"
+        ).rstrip("\x00")
+        if text.startswith("/"):
+            return Path(text)
+        offset += 4 + length
+    return None
+
+
+def _repo_relative(
+    path: str, source_root: Path, comp_dir: Path | None = None
+) -> str | None:
+    """Resolve a compiler/addr2line recorded path inside ``source_root``, or None.
+
+    A recorded path is only trustworthy once it resolves (through any symlinks)
+    inside the repo and names an existing file. A relative path is tried against
+    the recorded compilation directory first, then the repo root; there is no
+    basename fallback, because guessing would remap an external path onto an
+    unrelated repo file.
+    """
+    cleaned = path.strip()
+    if not cleaned:
+        return None
+    root = source_root.resolve()
+    recorded = Path(cleaned)
+    bases = (None,) if recorded.is_absolute() else (comp_dir, root)
+    for base in bases:
+        candidate = recorded if base is None else base / recorded
         try:
-            return candidate.relative_to(root).as_posix()
-        except ValueError:
-            return None  # absolute path that escapes the source root
-    # Last resort: unique basename match anywhere in the tree.
-    matches = [
-        found.relative_to(root).as_posix()
-        for found in root.rglob(candidate.name)
-        if found.is_file()
-    ]
-    return matches[0] if len(matches) == 1 else None
+            resolved = candidate.resolve(strict=True)
+        except (OSError, RuntimeError):  # missing, symlink loop, escaping link
+            continue
+        if resolved.is_relative_to(root) and resolved.is_file():
+            return resolved.relative_to(root).as_posix()
+    return None
 
 
 def _source_paths(gcno: Path) -> list[str]:
@@ -103,7 +134,13 @@ def _source_paths(gcno: Path) -> list[str]:
     return list(seen)
 
 
-def _stage_sources(gcno: Path, obj_dir: Path, stage: Path, source_root: Path) -> None:
+def _stage_sources(
+    gcno: Path,
+    obj_dir: Path,
+    stage: Path,
+    source_root: Path,
+    comp_dir: Path | None,
+) -> None:
     """Copy each recorded source where gcov's relative ``Source:`` will find it.
 
     gcov resolves ``Source:`` against its own CWD, so the file is reproduced at
@@ -111,19 +148,19 @@ def _stage_sources(gcno: Path, obj_dir: Path, stage: Path, source_root: Path) ->
     """
     root = stage.resolve()
     for recorded in _source_paths(gcno):
-        relative = _repo_relative(recorded, source_root)
+        relative = _repo_relative(recorded, source_root, comp_dir)
         if relative is None:
             continue
-        destination = (obj_dir / recorded.strip()).resolve()
-        if not destination.is_relative_to(root):
-            destination = (obj_dir / Path(relative).name).resolve()
-        if not destination.is_relative_to(root):
+        destination = Path(os.path.normpath(obj_dir / recorded.strip()))
+        if not destination.resolve().is_relative_to(root):
             continue
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source_root / relative, destination)
 
 
-def _parse_gcov(text: str, source_root: Path) -> dict[str, dict[int, int]]:
+def _parse_gcov(
+    text: str, source_root: Path, comp_dir: Path | None = None
+) -> dict[str, dict[int, int]]:
     """Turn gcov's ``.gcov`` body into sorted canonical line counts."""
     lines: dict[str, dict[int, int]] = {}
     current: str | None = None
@@ -135,7 +172,9 @@ def _parse_gcov(text: str, source_root: Path) -> dict[str, dict[int, int]]:
         if number == 0:  # "Source:", "Graph:", "Data:", "Runs:" annotations
             path = raw.split(":", 2)[2].strip()
             if path.startswith("Source:"):
-                current = _repo_relative(path.removeprefix("Source:"), source_root)
+                current = _repo_relative(
+                    path.removeprefix("Source:"), source_root, comp_dir
+                )
             continue
         hits = _count(match.group(1))
         if hits is None or current is None:
@@ -160,6 +199,25 @@ def _entered_stage(path: Path) -> Path:
     return path
 
 
+def _run_tool(argv: list[str], *, cwd: Path, tool: str) -> subprocess.CompletedProcess[str]:
+    """Run a QNX host tool, mapping a hang onto the runner's exit-2 contract."""
+    try:
+        return subprocess.run(
+            argv,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=_TOOL_TIMEOUT_S,
+            check=False,
+            shell=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise RunnerError(
+            "ERR_TOOL_TIMEOUT",
+            f"{tool} did not finish within {_TOOL_TIMEOUT_S}s",
+        ) from None
+
+
 def _gcov_harvest(
     frame: FramePayload,
     gcno: Path,
@@ -167,21 +225,16 @@ def _gcov_harvest(
     gcov: str,
     stage: Path,
 ) -> Harvest:
+    comp_dir = _gcno_comp_dir(gcno)
     obj_dir = stage / "obj"
     obj_dir.mkdir(parents=True)
     shutil.copyfile(gcno, obj_dir / gcno.name)
     (obj_dir / (gcno.stem + ".gcda")).write_bytes(frame.payload)
-    _stage_sources(gcno, obj_dir, stage, source_root)
+    _stage_sources(gcno, obj_dir, stage, source_root, comp_dir)
 
     _entered_stage(stage)
-    result = subprocess.run(
-        [gcov, "-t", "-o", gcno.name, gcno.name],
-        cwd=obj_dir,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-        shell=False,
+    result = _run_tool(
+        [gcov, "-t", "-o", gcno.name, gcno.name], cwd=obj_dir, tool=gcov
     )
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip().splitlines()
@@ -192,7 +245,7 @@ def _gcov_harvest(
             tuple(detail[-15:]),
         )
 
-    lines = _parse_gcov(result.stdout, source_root)
+    lines = _parse_gcov(result.stdout, source_root, comp_dir)
     if not lines:
         raise RunnerError(
             "ERR_GCOV",
@@ -204,6 +257,17 @@ def _gcov_harvest(
         fixture_sha256=_fixture_digest(lines, source_root),
         lines=lines,
     )
+
+
+def _pc_location(raw: str) -> tuple[str, int] | None:
+    """``file:line`` (optionally with a discriminator suffix), or None."""
+    location = raw.strip()
+    if not location or location.startswith("??"):
+        return None
+    match = _LOCATION.match(location)
+    if match is None or int(match.group("line")) == 0:
+        return None
+    return match.group("file"), int(match.group("line"))
 
 
 def _pc_harvest(
@@ -222,13 +286,10 @@ def _pc_harvest(
         int.from_bytes(frame.payload[offset : offset + size], "little")
         for offset in range(0, len(frame.payload), size)
     ]
-    result = subprocess.run(
+    result = _run_tool(
         [addr2line, "-f", "-C", "-e", str(elf), *(f"0x{pc:x}" for pc in pcs)],
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-        shell=False,
+        cwd=Path.cwd(),
+        tool=addr2line,
     )
     if result.returncode != 0:
         detail = (result.stderr or result.stdout).strip().splitlines()
@@ -240,24 +301,37 @@ def _pc_harvest(
         )
 
     lines: dict[str, dict[int, int]] = {}
-    output = result.stdout.splitlines()
-    for index in range(0, len(output) - 1, 2):  # function name, then file:line
-        location = output[index + 1].strip()
-        if location in {"", "??:0", "??:?"} or location.startswith("??"):
-            continue
-        file, _, line = location.rpartition(":")
-        if not file or not line.isdigit() or int(line) == 0:
-            continue
-        relative = _repo_relative(file, source_root)
-        if relative is None:
-            raise ValueError(f"addr2line reported a path outside {source_root}: {file}")
-        counts = lines.setdefault(relative, {})
-        counts[int(line)] = counts.get(int(line), 0) + 1
-
-    if not lines:
+    output = result.stdout.split("\n")
+    if output and output[-1] == "":
+        output.pop()  # the trailing newline is not an answer for a PC
+    if len(output) < 2 * len(pcs):
         raise RunnerError(
             "ERR_ADDR2LINE",
-            f"no PC in the harvest resolved to a source line in {elf.name}",
+            f"{addr2line} returned {len(output)} lines for {len(pcs)} PCs "
+            f"in {elf.name}",
+            tuple(output[-15:]),
+        )
+    unresolved: list[int] = []
+    for index, pc in enumerate(pcs):
+        location = _pc_location(output[2 * index + 1])
+        if location is None:
+            unresolved.append(pc)
+            continue
+        file, line = location
+        relative = _repo_relative(file, source_root)
+        if relative is None:
+            raise ValueError(
+                f"addr2line reported a path outside {source_root}: {file}"
+            )
+        counts = lines.setdefault(relative, {})
+        counts[line] = counts.get(line, 0) + 1
+
+    if unresolved:
+        # A partial PC harvest would silently under-report coverage.
+        raise RunnerError(
+            "ERR_ADDR2LINE",
+            f"{len(unresolved)} of {len(pcs)} PCs in {elf.name} did not resolve "
+            f"to a source line (e.g. 0x{unresolved[0]:x}); refusing a partial harvest",
             tuple(output[-15:]),
         )
     return Harvest(
@@ -291,7 +365,21 @@ def symbolize_frame(
         notes = Path(gcno)
         if not notes.is_file():
             raise ValueError(f"gcno notes not found: {notes}")
-        base = Path(scratch) if scratch is not None else root / ".scratch"
+        # Stage inside the checkout's .scratch/, never next to the caller's
+        # (possibly external) --ifs and never in the host temp dir.
+        checkout = _repo_root(notes)
+        if checkout is None:
+            raise ValueError(
+                f"cannot stage {notes}: no git checkout above it, refusing to "
+                "write temp files beside an external path"
+            )
+        checkout = checkout.resolve()
+        base = Path(scratch) if scratch is not None else _staging_dir(notes)
+        resolved = base.resolve()
+        if not resolved.is_relative_to(checkout) or resolved == checkout:
+            raise ValueError(
+                f"scratch dir {base} is outside the checkout's .scratch/ ({checkout})"
+            )
         base.mkdir(parents=True, exist_ok=True)
         stage = Path(tempfile.mkdtemp(prefix="gcov-", dir=base))
         try:

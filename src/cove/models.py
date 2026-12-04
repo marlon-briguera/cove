@@ -97,16 +97,45 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _staging_dir(path: Path) -> Path:
-    """Temp files always stage under a ``.scratch/`` directory, never beside ``path``."""
+def _repo_root(path: Path) -> Path | None:
+    """The checkout root owning ``path``: nearest ancestor with a ``.git``."""
     parent = path.parent
     for candidate in (parent, *parent.parents):
         if (candidate / ".git").exists():
-            parent = candidate
-            break
-    scratch = parent / ".scratch"
+            return candidate
+    return None
+
+
+def _checked_scratch(root: Path) -> Path:
+    """``root/.scratch``, refusing a symlink or a checkout under the host temp dir."""
+    scratch = root / ".scratch"
+    # A symlinked .scratch (or a checkout under the host temp dir) would move
+    # temp files outside the repo, so refuse it before creating anything.
+    resolved = scratch.resolve()
+    if not resolved.is_relative_to(root.resolve()):
+        raise ValueError(f"staging dir {scratch} resolves outside {root}")
+    tmp = Path(tempfile.gettempdir()).resolve()
+    if resolved == tmp or resolved.is_relative_to(tmp):
+        raise ValueError(f"refusing to stage in the host temp dir: {scratch}")
     scratch.mkdir(parents=True, exist_ok=True)
     return scratch
+
+
+def _staging_dir(path: Path, *, require_repo: bool = False) -> Path:
+    """Temp files always stage under a validated ``.scratch/``, never beside ``path``.
+
+    ``require_repo`` is for live boots and host tools: a stray ``--ifs`` outside
+    any checkout must fail closed rather than grow a ``.scratch`` beside itself.
+    """
+    root = _repo_root(path)
+    if root is None:
+        if require_repo:
+            raise ValueError(
+                f"cannot stage {path}: no git checkout above it, refusing to "
+                "write temp files beside an external path"
+            )
+        root = path.parent
+    return _checked_scratch(root)
 
 
 def _atomic_write(path: Path, data: str | bytes) -> None:

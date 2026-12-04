@@ -124,6 +124,7 @@ int cove_selftest_pathname(void)
 
 /* Declared here so the destructor below can flush; defined after cove_connect(). */
 int cove_collect_gcov(int coid, uint32_t seq);
+int cove_collect_pc(int coid, uint32_t seq);
 /* Set by any explicit harvest so the exit hook never flushes twice. */
 static int g_collect_done;
 
@@ -139,16 +140,20 @@ __attribute__((destructor)) static void cove_autoflush(void)
 {
     if (g_collect_done) return;
 
-    int path_rc = cove_selftest_pathname();
-    printf("pathname selftest rc=%d\n", path_rc);
-    fflush(stdout);
-
+    /* Connect first: cove_selftest_pathname() prints rc=0 only when the
+     * /dev/coverage resmgr is fully ready, so readiness must be established
+     * before the pathname probe runs, not after it. */
     int coid = cove_connect();
     if (coid < 0) {
         printf("cove_autoflush: no resmgr\n");
         fflush(stdout);
         return;
     }
+
+    int path_rc = cove_selftest_pathname();
+    printf("pathname selftest rc=%d\n", path_rc);
+    fflush(stdout);
+
     int rc = cove_collect_gcov(coid, 1);
     if (rc != 0) {
         printf("cove_autoflush: flush failed rc=%d\n", rc);
@@ -248,6 +253,9 @@ void __cyg_profile_func_exit(void *this_fn, void *call_site)
 
 int cove_collect_pc(int coid, uint32_t seq)
 {
+    /* An explicit PC harvest owns the one frame, exactly like the gcov path:
+     * without this the destructor would append a second gcov harvest. */
+    g_collect_done = 1;
     unsigned count = g_pc_count < COVE_PC_CAP ? g_pc_count : COVE_PC_CAP;
 
     for (unsigned i = 0; i < count; i++) {

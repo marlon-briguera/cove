@@ -1,8 +1,10 @@
 """Behaviour tests for the ``cove`` CLI: plan, apply, undo, serve and exit codes."""
 
 import errno
+import html as html_module
 import json
 import os
+import re
 import shlex
 import tempfile
 import threading
@@ -11,9 +13,11 @@ from pathlib import Path
 
 import pytest
 
-from cove.__main__ import _make_server, main
+from cove.__main__ import _make_server, _parser, main
 from cove.demo import load_demo_harvests
 from cove.models import load_lockfile, sha256_file
+from cove.planner import reconcile
+from cove.render import render_html
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "fixtures"
@@ -535,6 +539,22 @@ def test_apply_ifs_runner_error_exits_two_and_leaves_the_lock_untouched(
     captured = capsys.readouterr()
     assert code == 2
     assert "ERR_QEMU_TIMEOUT" in captured.err
+    # The retry must replay the failing subcommand, not a plan under its name.
+    retry = next(
+        line.strip()
+        for line in captured.err.splitlines()
+        if line.strip().startswith("python3 -m cove")
+    )
+    retry_args = shlex.split(retry)
+    assert retry_args[3] == "apply"
+    # apply has no --html, so neither the retry nor the demo hint may invent one.
+    assert not any(token.startswith("--html") for token in retry_args)
+    demo = next(
+        line.strip()
+        for line in captured.err.splitlines()
+        if line.strip().startswith("python3 -m cove apply --demo")
+    )
+    assert f"--lock={lock}" in shlex.split(demo)
     assert lock.read_bytes() == before
     assert not lock.with_name("coverage.lock.bak").exists()
 
@@ -615,3 +635,204 @@ def test_live_symbolizer_missing_gcno_exits_two_without_a_demo_run(
     assert "gcno" in captured.err.lower()
     assert "DEMO MODE" not in captured.out
     assert captured.out == ""
+
+
+def test_plan_rejects_html_that_would_overwrite_the_ifs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ifs = _ifs(tmp_path)
+    before = ifs.read_bytes()
+
+    code = main(["plan", "--ifs", str(ifs), "--lock", str(LOCK), "--html", str(ifs)])
+
+    assert code == 2
+    assert "ifs" in capsys.readouterr().err.lower()
+    assert ifs.read_bytes() == before
+
+
+def test_plan_rejects_html_that_would_overwrite_a_companion_gcno(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ifs = _ifs(tmp_path)
+    gcno = ifs.with_suffix(".gcno")
+    before = gcno.read_bytes()
+
+    code = main(["plan", "--ifs", str(ifs), "--lock", str(LOCK), "--html", str(gcno)])
+
+    assert code == 2
+    err = capsys.readouterr().err.lower()
+    assert ".gcno" in err or "--ifs" in err
+    assert gcno.read_bytes() == before
+
+
+def test_plan_rejects_html_that_would_overwrite_the_companion_elf(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ifs = _ifs(tmp_path)
+    elf = ifs.parent / "hal_qnx.elf"
+    elf.write_bytes(b"\x7fELF")
+    before = elf.read_bytes()
+
+    code = main(["plan", "--ifs", str(ifs), "--lock", str(LOCK), "--html", str(elf)])
+
+    assert code == 2
+    assert ".elf" in capsys.readouterr().err.lower()
+    assert elf.read_bytes() == before
+
+
+def test_plan_rejects_a_companion_path_reached_through_dotdot(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ifs = _ifs(tmp_path)
+    indirect = tmp_path / "nested" / ".." / ifs.with_suffix(".gcno").name
+    (tmp_path / "nested").mkdir()
+    before = ifs.with_suffix(".gcno").read_bytes()
+
+    code = main(["plan", "--ifs", str(ifs), "--lock", str(LOCK), "--html", str(indirect)])
+
+    assert code == 2
+    assert ifs.with_suffix(".gcno").read_bytes() == before
+
+
+def test_plan_and_apply_reject_if_and_demo_together(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ifs = _ifs(tmp_path)
+
+    assert main(["plan", "--ifs", str(ifs), "--demo", "--lock", str(LOCK)]) == 2
+    assert main(["apply", "--ifs", str(ifs), "--demo", "--lock", str(_copy_lock(tmp_path))]) == 2
+
+    err = capsys.readouterr().err
+    assert "mutually exclusive" in err
+    assert not (tmp_path / "r.html").exists()
+    assert not (tmp_path / "coverage.lock.bak").exists()
+
+
+def test_timeout_prints_a_copyable_debug_serial_retry_and_a_separate_demo_hint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ifs = _ifs(tmp_path)
+    html = tmp_path / "report.html"
+    _patch_live(monkeypatch, fail=True)
+
+    code = main(
+        [
+            "plan", "--ifs", str(ifs), "--lock", str(LOCK), "--html", str(html),
+            "--transport", "tcp", "--timeout", "7",
+        ]
+    )
+
+    assert code == 2
+    captured = capsys.readouterr()
+    assert "ERR_QEMU_TIMEOUT" in captured.err
+    retry = next(
+        line.strip() for line in captured.err.splitlines() if line.strip().startswith("python3 -m cove")
+    )
+    assert shlex.split(retry) == [
+        "python3", "-m", "cove", "plan", f"--ifs={ifs}", f"--lock={LOCK}",
+        f"--html={html}", "--transport=tcp", "--timeout=7", "--debug-serial",
+    ]
+    # The fixture hint is a separate, explicit command, never a silent fallback.
+    demo = next(
+        line.strip()
+        for line in captured.err.splitlines()
+        if line.strip().startswith("python3 -m cove plan --demo")
+    )
+    demo_args = shlex.split(demo)
+    assert "--demo" in demo_args
+    # The disclosed run lands in the same lock + report, so it is comparable.
+    assert f"--lock={LOCK}" in demo_args
+    assert f"--html={html}" in demo_args
+    assert "DEMO MODE" not in captured.out
+    assert not html.exists()
+
+
+def test_frame_corrupt_prints_a_copyable_retry_from_the_effective_args(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from cove.runner import RunnerError
+
+    ifs = _ifs(tmp_path)
+    html = tmp_path / "report.html"
+
+    def corrupt(*args: object, **kwargs: object) -> object:
+        raise RunnerError("ERR_FRAME_CORRUPT", "CRC32 mismatch: deadbeef", ("line",))
+
+    monkeypatch.setattr("cove.__main__.run_qemu_harvest", corrupt)
+
+    code = main(
+        ["plan", "--ifs", str(ifs), "--lock", str(LOCK), "--html", str(html), "--timeout", "9"]
+    )
+
+    assert code == 2
+    captured = capsys.readouterr()
+    assert "ERR_FRAME_CORRUPT" in captured.err
+    retry = next(
+        line.strip() for line in captured.err.splitlines() if line.strip().startswith("python3 -m cove")
+    )
+    assert shlex.split(retry) == [
+        "python3", "-m", "cove", "plan", f"--ifs={ifs}", f"--lock={LOCK}",
+        f"--html={html}", "--transport=ser1", "--timeout=9",
+    ]
+    assert "--debug-serial" not in retry
+    assert "--demo" not in retry
+
+
+def _commands(text: str, element_id: str) -> str:
+    match = re.search(rf'<code id="{element_id}" class="cmd">(.*?)</code>', text)
+    assert match is not None, f"missing {element_id}"
+    return html_module.unescape(match.group(1))
+
+
+def _live_drift_result():
+    """A live-mode PlanResult whose files drive per-file command generation."""
+    run1, run2 = load_demo_harvests(FIXTURES)
+    return reconcile(
+        run1,
+        run2,
+        load_lockfile(LOCK),
+        ROOT,
+        demo_mode=False,
+        # Exactly what _repro_command() emits for the effective live args.
+        repro_command=(
+            "python3 -m cove plan --ifs=build/cove-x86_64.ifs "
+            "--transport=tcp --timeout=7 --debug-serial"
+        ),
+    )
+
+
+def test_generated_report_commands_replay_through_the_cli_parser() -> None:
+    result = _live_drift_result()
+    text = render_html(
+        result,
+        lock_path="fixtures/coverage.lock",
+        live={
+            "ifs": "build/cove-x86_64.ifs",
+            "transport": "tcp",
+            "timeout": 7,
+            "debug_serial": True,
+        },
+    )
+
+    parser = _parser()
+    ids = re.findall(r'<code id="(cmd-[^"]+)" class="cmd">', text)
+    assert len(ids) >= 3, ids
+    for element_id in ids:
+        command = _commands(text, element_id)
+        # Replay as the CLI would, dropping the "cove" or "python3 -m cove" head.
+        tokens = shlex.split(command)
+        if tokens[:1] == ["python3"]:
+            tokens = tokens[3:]
+        else:
+            tokens = tokens[1:]
+        args = parser.parse_args(tokens)
+        if args.command == "undo":
+            continue
+        assert args.ifs == "build/cove-x86_64.ifs", (element_id, command)
+        assert args.transport == "tcp"
+        assert args.timeout == 7
+        assert args.debug_serial is True
+        assert not getattr(args, "demo", False)
+    for element_id in (i for i in ids if i.startswith("cmd-file-")):
+        parsed = shlex.split(_commands(text, element_id))
+        assert parsed[1] == "plan" and any(t.startswith("--file=") for t in parsed)

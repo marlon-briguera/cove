@@ -289,6 +289,357 @@ def test_child_runs_with_scratch_as_cwd_never_the_host_tmp(
     assert cwd.is_relative_to(target / ".scratch"), f"{cwd} is not under .scratch/"
 
 
+def test_timeout_reaps_a_child_that_ignores_sigterm(tmp_path: Path) -> None:
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    qemu = _fake_qemu(
+        tmp_path,
+        "import signal\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "sys.stdout.write('stubborn guest\\n')\n"
+        "sys.stdout.flush()\n"
+        "time.sleep(60)\n",
+    )
+
+    started = time.monotonic()
+    with pytest.raises(RunnerError) as excinfo:
+        run_qemu_harvest(ifs, qemu=qemu, timeout=0.3)
+    elapsed = time.monotonic() - started
+
+    assert excinfo.value.code == ERR_QEMU_TIMEOUT
+    # 0.3s boot + at most the short SIGTERM grace (1s), never 5s+ of waiting.
+    assert elapsed < 2.5, f"shutdown overran the deadline by {elapsed:.1f}s"
+    pid = int((tmp_path / "pid").read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+def test_selector_registration_failure_still_reaps_the_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    qemu = _fake_qemu(
+        tmp_path,
+        "sys.stdout.write('boot\\n')\n"
+        "sys.stdout.flush()\n"
+        "time.sleep(60)\n",
+    )
+
+    class _BoomSelector:
+        def __init__(self) -> None:
+            self.closed = False
+
+        def register(self, *args: object) -> None:
+            raise RuntimeError("selector registration failed")
+
+        def select(self, *args: object) -> list[object]:
+            raise AssertionError("select must not run after a failed registration")
+
+        def close(self) -> None:
+            self.closed = True
+
+    monkeypatch.setattr(runner.selectors, "DefaultSelector", _BoomSelector)
+
+    seen: dict[str, subprocess.Popen[bytes]] = {}
+    real_popen = subprocess.Popen
+
+    def spy(*args: object, **kwargs: object) -> subprocess.Popen[bytes]:
+        seen["proc"] = real_popen(*args, **kwargs)  # type: ignore[arg-type]
+        return seen["proc"]
+
+    monkeypatch.setattr(runner.subprocess, "Popen", spy)
+
+    with pytest.raises(RuntimeError, match="registration failed"):
+        run_qemu_harvest(ifs, qemu=qemu, timeout=5)
+
+    # The child was alive when registration failed, and must be reaped anyway.
+    assert seen["proc"].poll() is not None
+
+
+def test_tcp_listener_is_closed_when_the_spawn_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    _require_free_guest_port()
+
+    def boom(*args: object, **kwargs: object) -> subprocess.Popen[bytes]:
+        raise OSError("cannot exec qemu")
+
+    monkeypatch.setattr(runner, "_spawn", boom)
+
+    with pytest.raises(OSError, match="cannot exec"):
+        run_qemu_harvest(ifs, qemu="/bin/true", transport="tcp", timeout=1)
+
+    # The port must be free again: a leaked listener would keep it bound.
+    probe = socket.create_server(("127.0.0.1", runner.GUEST_TCP_PORT))
+    probe.close()
+
+
+def test_boot_noise_containing_the_end_token_does_not_end_the_frame(
+    tmp_path: Path,
+) -> None:
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    # A marker embedded in boot text is not a complete marker line.
+    noise = "kernel: embedded @@COVE_END@@ token\n"
+    qemu = _write_serial(tmp_path, noise + _frame(b"real-frame", seq=4))
+
+    frame = run_qemu_harvest(ifs, qemu=qemu, timeout=5)
+
+    assert frame.payload == b"real-frame"
+    assert frame.seq == 4
+
+
+def test_eof_before_a_complete_frame_is_corrupt_not_a_timeout(
+    tmp_path: Path,
+) -> None:
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    partial = "@@COVE_START@@\nVERSION=1\nMODE=gcov\n"
+    qemu = _write_serial(tmp_path, partial)
+
+    with pytest.raises(RunnerError) as excinfo:
+        run_qemu_harvest(ifs, qemu=qemu, timeout=5)
+
+    assert excinfo.value.code == ERR_FRAME_CORRUPT
+
+
+def test_eof_before_the_deadline_stays_corrupt_even_if_shutdown_is_slow(
+    tmp_path: Path,
+) -> None:
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    # The guest closes the wire early but ignores SIGTERM, so shutdown runs past
+    # the deadline; that slow shutdown must not relabel the early EOF a timeout.
+    qemu = _fake_qemu(
+        tmp_path,
+        "import signal\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "sys.stdout.write('@@COVE_START@@\\nVERSION=1\\nMODE=gcov\\n')\n"
+        "sys.stdout.flush()\n"
+        # stderr is a dup of the same pipe, so both must close for a real EOF.
+        "os.close(1)\n"
+        "os.close(2)\n"
+        "time.sleep(60)\n",
+    )
+
+    started = time.monotonic()
+    with pytest.raises(RunnerError) as excinfo:
+        run_qemu_harvest(ifs, qemu=qemu, timeout=1)
+
+    assert excinfo.value.code == ERR_FRAME_CORRUPT
+    assert time.monotonic() - started < 5
+
+
+def test_tcp_connection_stalled_mid_frame_is_a_transport_error(
+    tmp_path: Path,
+) -> None:
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    _require_free_guest_port()
+    qemu = _fake_qemu(
+        tmp_path,
+        "import socket\n"
+        "s = socket.create_connection(('127.0.0.1', "
+        f"{runner.GUEST_TCP_PORT}), timeout=4)\n"
+        "s.sendall(b'@@COVE_START@@\\nVERSION=1\\n')\n"
+        "time.sleep(5)\n",
+    )
+
+    with pytest.raises(RunnerError) as excinfo:
+        run_qemu_harvest(ifs, qemu=qemu, transport="tcp", timeout=0.5)
+
+    assert excinfo.value.code == ERR_TCP_TRANSPORT
+
+
+def test_tcp_debug_serial_echoes_serial_not_the_tcp_payload(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    _require_free_guest_port()
+    (tmp_path / "frame.txt").write_text(_frame(b"secret-tcp-payload"), encoding="utf-8")
+    qemu = _fake_qemu(
+        tmp_path,
+        "import socket\n"
+        "sys.stdout.write('boot-line-serial\\n')\n"
+        "sys.stdout.flush()\n"
+        "s = socket.create_connection(('127.0.0.1', "
+        f"{runner.GUEST_TCP_PORT}), timeout=4)\n"
+        "s.sendall((H / 'frame.txt').read_bytes())\n"
+        "s.close()\n"
+        "time.sleep(0.2)\n",
+    )
+
+    run_qemu_harvest(ifs, qemu=qemu, transport="tcp", timeout=6, debug_serial=True)
+
+    err = capsys.readouterr().err
+    assert "boot-line-serial" in err
+    assert "@@COVE_START@@" not in err, "TCP payload must not be echoed as serial"
+
+
+def test_tcp_drains_serial_concurrently_so_a_full_pipe_cannot_stall_the_guest(
+    tmp_path: Path,
+) -> None:
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    _require_free_guest_port()
+    (tmp_path / "frame.txt").write_text(_frame(b"after-drain"), encoding="utf-8")
+    qemu = _fake_qemu(
+        tmp_path,
+        "import socket\n"
+        # Larger than a pipe buffer: an unread serial pipe would block here and
+        # the guest would never reach its TCP connect.
+        "sys.stdout.write('x' * 200000)\n"
+        "sys.stdout.flush()\n"
+        "s = socket.create_connection(('127.0.0.1', "
+        f"{runner.GUEST_TCP_PORT}), timeout=4)\n"
+        "s.sendall((H / 'frame.txt').read_bytes())\n"
+        "s.close()\n"
+        "time.sleep(0.2)\n",
+    )
+
+    result = run_qemu_harvest(ifs, qemu=qemu, transport="tcp", timeout=8)
+
+    assert result.payload == b"after-drain"
+
+
+def test_tcp_expired_deadline_is_a_transport_error_not_a_frame_error(
+    tmp_path: Path,
+) -> None:
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    _require_free_guest_port()
+    qemu = _write_serial(tmp_path, "no frame at all\n")
+
+    started = time.monotonic()
+    with pytest.raises(RunnerError) as excinfo:
+        run_qemu_harvest(ifs, qemu=qemu, transport="tcp", timeout=0.4)
+
+    assert excinfo.value.code == ERR_TCP_TRANSPORT
+    assert "within 0.4s" in excinfo.value.message
+    assert time.monotonic() - started < 3, "an expired deadline must kill promptly"
+
+
+def test_tcp_corrupt_frame_keeps_the_last_15_serial_lines(
+    tmp_path: Path,
+) -> None:
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    _require_free_guest_port()
+    lines = "".join(f"serial-line-{line}\n" for line in range(1, 21))
+    (tmp_path / "frame.txt").write_text(_frame(crc="deadbeef"), encoding="utf-8")
+    qemu = _fake_qemu(
+        tmp_path,
+        f"sys.stdout.write({lines!r})\n"
+        "sys.stdout.flush()\n"
+        "import socket\n"
+        "s = socket.create_connection(('127.0.0.1', "
+        f"{runner.GUEST_TCP_PORT}), timeout=4)\n"
+        "s.sendall((H / 'frame.txt').read_bytes())\n"
+        "s.close()\n"
+        "time.sleep(0.2)\n",
+    )
+
+    with pytest.raises(RunnerError) as excinfo:
+        run_qemu_harvest(ifs, qemu=qemu, transport="tcp", timeout=6)
+
+    error = excinfo.value
+    assert error.code == ERR_FRAME_CORRUPT
+    assert len(error.tail_lines) == 15
+    assert "serial-line-20" in error.tail_lines
+
+
+def test_tcp_guest_closing_mid_frame_is_a_frame_error_not_a_timeout(
+    tmp_path: Path,
+) -> None:
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    _require_free_guest_port()
+    qemu = _fake_qemu(
+        tmp_path,
+        "import socket\n"
+        "s = socket.create_connection(('127.0.0.1', "
+        f"{runner.GUEST_TCP_PORT}), timeout=4)\n"
+        "s.sendall(b'@@COVE_START@@\\nVERSION=1\\nMODE=gcov\\n')\n"
+        "s.close()\n"
+        "time.sleep(0.2)\n",
+    )
+
+    with pytest.raises(RunnerError) as excinfo:
+        run_qemu_harvest(ifs, qemu=qemu, transport="tcp", timeout=6)
+
+    assert excinfo.value.code == ERR_FRAME_CORRUPT
+
+
+def test_tcp_mid_frame_close_stays_corrupt_even_if_shutdown_is_slow(
+    tmp_path: Path,
+) -> None:
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    _require_free_guest_port()
+    # Partial frame, then SIGTERM-ignoring guest: shutdown outlives the deadline,
+    # but the early close must still be reported as framing, not as a timeout.
+    qemu = _fake_qemu(
+        tmp_path,
+        "import socket, signal\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "s = socket.create_connection(('127.0.0.1', "
+        f"{runner.GUEST_TCP_PORT}), timeout=4)\n"
+        "s.sendall(b'@@COVE_START@@\\nVERSION=1\\nMODE=gcov\\n')\n"
+        "s.close()\n"
+        "time.sleep(60)\n",
+    )
+
+    started = time.monotonic()
+    with pytest.raises(RunnerError) as excinfo:
+        run_qemu_harvest(ifs, qemu=qemu, transport="tcp", timeout=1)
+
+    assert excinfo.value.code == ERR_FRAME_CORRUPT
+    assert time.monotonic() - started < 5
+
+
+def test_tcp_guest_connecting_with_no_bytes_is_still_a_transport_error(
+    tmp_path: Path,
+) -> None:
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    _require_free_guest_port()
+    qemu = _fake_qemu(
+        tmp_path,
+        "import socket\n"
+        "s = socket.create_connection(('127.0.0.1', "
+        f"{runner.GUEST_TCP_PORT}), timeout=4)\n"
+        "s.close()\n"
+        "time.sleep(0.2)\n",
+    )
+
+    started = time.monotonic()
+    with pytest.raises(RunnerError) as excinfo:
+        run_qemu_harvest(ifs, qemu=qemu, transport="tcp", timeout=6)
+
+    assert excinfo.value.code == ERR_TCP_TRANSPORT
+    assert "within" not in excinfo.value.message, "this is not a deadline expiry"
+    assert time.monotonic() - started < 4
+
+
+def test_tcp_argv_requests_a_virtio_nic(tmp_path: Path) -> None:
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    _require_free_guest_port()
+    qemu = _write_serial(tmp_path, "no frame\n")
+
+    with pytest.raises(RunnerError):
+        run_qemu_harvest(ifs, qemu=qemu, transport="tcp", timeout=0.3)
+
+    argv = json.loads((tmp_path / "argv.json").read_text())
+    net = argv[argv.index("-device") + 1]
+    assert net.startswith("virtio-net-pci,"), net
+    assert "e1000" not in " ".join(argv)
+
+
 def test_tcp_drain_does_not_hang_when_a_grandchild_holds_the_pipe(
     tmp_path: Path,
 ) -> None:

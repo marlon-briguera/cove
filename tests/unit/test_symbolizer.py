@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
+from typing import Callable
 
 import pytest
 
@@ -55,6 +57,23 @@ def _tool(tmp_path: Path, name: str, body: str) -> Path:
     return script
 
 
+def _check_block(tmp_path: Path) -> str:
+    """Bash that records argv + cwd to disk so a test can assert on them."""
+    return (
+        f"printf '%s\\n' \"$PWD\" > '{tmp_path / 'tool.cwd'}'\n"
+        f"printf '%s\\n' \"$@\" > '{tmp_path / 'tool.argv'}'\n"
+    )
+
+
+def _assert_invocations(
+    tmp_path: Path, expected_argv: list[str], *, cwd_check: Callable[[Path], bool]
+) -> None:
+    recorded = (tmp_path / "tool.argv").read_text(encoding="utf-8").splitlines()
+    assert recorded == expected_argv, f"unexpected argv: {recorded}"
+    cwd = Path((tmp_path / "tool.cwd").read_text(encoding="utf-8").strip()).resolve()
+    assert cwd_check(cwd), f"tool ran in an unexpected cwd: {cwd}"
+
+
 def _frame(
     payload: bytes | None = None, *, mode: str = "gcov", seq: int = 1
 ) -> FramePayload:
@@ -65,31 +84,68 @@ def _frame(
 
 def _repo(tmp_path: Path) -> Path:
     target = tmp_path / "repo"
-    (target / "fixtures").mkdir(parents=True)
+    # A self-contained checkout: staging must resolve to this .scratch/, not the
+    # enclosing worktree's, so the test never writes into the real repo.
+    (target / ".git").mkdir(parents=True)
+    (target / "fixtures").mkdir()
+    # The .gcno records qnx_agent/ as the compilation dir; it must exist.
+    (target / "qnx_agent").mkdir()
     (target / "fixtures" / "hal.c").write_text(SAMPLE_SOURCE, encoding="utf-8")
     return target
 
 
-def _gcov_stub(tmp_path: Path, counts: dict[int, str] | None = None) -> Path:
+def _gcno_bytes(comp_dir: Path, recorded: str = "../fixtures/hal.c") -> bytes:
+    """A minimal .gcno: 12-byte header, then the length-prefixed comp-dir and path."""
+    chunks = [
+        comp_dir.as_posix().encode() + b"\x00",
+        recorded.encode() + b"\x00",
+    ]
+    body = b""
+    for chunk in chunks:
+        body += len(chunk).to_bytes(4, "little") + chunk
+    return b"oncg\x00\x00\x00\x00" + b"\x00" * 8 + body
+
+
+def _gcov_stub(
+    tmp_path: Path,
+    counts: dict[int, str] | None = None,
+    *,
+    expect_payload: bytes = b"adcg-bytes",
+    expect_gcno: bytes | None = None,
+) -> Path:
     (tmp_path / "out.gcov").write_text(
         _gcov_text(counts if counts is not None else {1: "1", 4: "1"}),
         encoding="utf-8",
     )
-    # `-t` puts the annotated body on stdout, exactly like the real tool.
-    return _tool(
-        tmp_path,
-        "ntox86_64-gcov",
-        'printf "adcg" > hal.gcda\n'
-        f"cat '{tmp_path / 'out.gcov'}'\n",
-    )
+    # `-t` puts the annotated body on stdout, exactly like the real tool. Every
+    # input gcov would consume is validated before any output is emitted.
+    body = _check_block(tmp_path)
+    body += "test \"$#\" -eq 4\n"
+    body += "test \"$1\" = '-t' && test \"$2\" = '-o'\n"
+    body += "test \"$3\" = 'hal.gcno' && test \"$4\" = 'hal.gcno'\n"
+    if expect_gcno is not None:
+        body += f"test \"$(sha256sum < hal.gcno | cut -d' ' -f1)\" = '{_sha256(expect_gcno)}'\n"
+    body += f"test \"$(sha256sum < hal.gcda | cut -d' ' -f1)\" = '{_sha256(expect_payload)}'\n"
+    body += f"cat '{tmp_path / 'out.gcov'}'\n"
+    return _tool(tmp_path, "ntox86_64-gcov", body)
+
+
+def _sha256(data: bytes) -> str:
+    import hashlib
+
+    return hashlib.sha256(data).hexdigest()
 
 
 def test_gcov_mode_builds_a_canonical_sorted_harvest(tmp_path: Path) -> None:
     target = _repo(tmp_path)
-    gcno = tmp_path / "hal.gcno"
-    gcno.write_bytes(b"notes")
+    gcno = target / "fixtures" / "hal.gcno"
+    payload = _gcno_bytes(target / "qnx_agent")
+    gcno.write_bytes(payload)
+    (tmp_path / "expected.gcno").write_bytes(gcno.read_bytes())
     gcov = _gcov_stub(
-        tmp_path, {1: "2", 3: "2", 4: "2", 7: "1", 9: "1", 10: "#####", 12: "1"}
+        tmp_path,
+        {1: "2", 3: "2", 4: "2", 7: "1", 9: "1", 10: "#####", 12: "1"},
+        expect_gcno=payload,
     )
 
     harvest = symbolize_frame(
@@ -102,15 +158,21 @@ def test_gcov_mode_builds_a_canonical_sorted_harvest(tmp_path: Path) -> None:
     }
     # Zero-hit executable lines stay present, keys are sorted.
     assert list(harvest.lines["fixtures/hal.c"]) == sorted(harvest.lines["fixtures/hal.c"])
+    _assert_invocations(
+        tmp_path,
+        ["-t", "-o", "hal.gcno", "hal.gcno"],
+        cwd_check=lambda cwd: cwd.is_relative_to((target / ".scratch").resolve())
+        and cwd.name == "obj",
+    )
 
 
 def test_gcov_staging_lives_under_scratch_and_is_cleaned(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     target = _repo(tmp_path)
-    (target / ".git").mkdir()
     gcno = target / "fixtures" / "hal.gcno"
-    gcno.write_bytes(b"notes")
+    payload = _gcno_bytes(target / "qnx_agent")
+    gcno.write_bytes(payload)
     entered: list[Path] = []
 
     def record(stage: Path) -> Path:
@@ -131,9 +193,8 @@ def test_gcov_staging_lives_under_scratch_and_is_cleaned(
 
 def test_staging_never_uses_the_host_tmp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     target = _repo(tmp_path)
-    (target / ".git").mkdir()
     gcno = target / "fixtures" / "hal.gcno"
-    gcno.write_bytes(b"notes")
+    gcno.write_bytes(_gcno_bytes(target / "qnx_agent"))
     dirs: list[object] = []
     real_mkdtemp = symbolizer.tempfile.mkdtemp
 
@@ -148,6 +209,42 @@ def test_staging_never_uses_the_host_tmp(tmp_path: Path, monkeypatch: pytest.Mon
     )
 
     assert dirs and all(Path(str(d)).is_relative_to(target / ".scratch") for d in dirs)
+
+
+def test_staging_rejects_a_scratch_dir_outside_the_repo(tmp_path: Path) -> None:
+    target = _repo(tmp_path)
+    gcno = target / "fixtures" / "hal.gcno"
+    gcno.write_bytes(_gcno_bytes(target / "qnx_agent"))
+    external = tmp_path / "elsewhere"
+    external.mkdir()
+
+    with pytest.raises(ValueError, match="outside"):
+        symbolize_frame(
+            _frame(),
+            mode="gcov",
+            gcno=gcno,
+            source_root=target,
+            gcov=_gcov_stub(tmp_path),
+            scratch=external,
+        )
+
+    assert not list(external.iterdir()), "nothing may be staged outside the repo"
+
+
+def test_staging_rejects_a_symlinked_scratch_that_escapes(tmp_path: Path) -> None:
+    target = _repo(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (target / ".scratch").symlink_to(outside, target_is_directory=True)
+    gcno = target / "fixtures" / "hal.gcno"
+    gcno.write_bytes(_gcno_bytes(target / "qnx_agent"))
+
+    with pytest.raises(ValueError, match="outside"):
+        symbolize_frame(
+            _frame(), mode="gcov", gcno=gcno, source_root=target, gcov=_gcov_stub(tmp_path)
+        )
+
+    assert not list(outside.iterdir()), "a symlink must never widen the staging root"
 
 
 def test_gcov_without_a_gcno_is_a_clean_value_error(tmp_path: Path) -> None:
@@ -166,9 +263,10 @@ def test_gcov_without_a_gcno_is_a_clean_value_error(tmp_path: Path) -> None:
 
 def test_gcov_tool_failure_raises_runner_error(tmp_path: Path) -> None:
     target = tmp_path / "repo"
-    target.mkdir()
+    (target / "fixtures").mkdir(parents=True)
+    (target / "fixtures" / "hal.c").write_text(SAMPLE_SOURCE, encoding="utf-8")
     gcno = tmp_path / "hal.gcno"
-    gcno.write_bytes(b"notes")
+    gcno.write_bytes(_gcno_bytes(tmp_path))
     gcov = _tool(tmp_path, "ntox86_64-gcov", "echo 'boom: bad notes' >&2\nexit 1\n")
 
     with pytest.raises(RunnerError) as excinfo:
@@ -181,7 +279,7 @@ def test_gcov_body_without_executable_lines_raises_runner_error(tmp_path: Path) 
     target = tmp_path / "repo"
     target.mkdir()
     gcno = tmp_path / "hal.gcno"
-    gcno.write_bytes(b"notes")
+    gcno.write_bytes(_gcno_bytes(tmp_path))
     gcov = _tool(
         tmp_path, "ntox86_64-gcov", 'printf "           -:    0:Source:x.c\\n"\n'
     )
@@ -190,17 +288,40 @@ def test_gcov_body_without_executable_lines_raises_runner_error(tmp_path: Path) 
         symbolize_frame(_frame(), mode="gcov", gcno=gcno, source_root=target, gcov=gcov)
 
 
+def test_gcov_timeout_is_a_runner_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    target = _repo(tmp_path)
+    gcno = target / "fixtures" / "hal.gcno"
+    gcno.write_bytes(_gcno_bytes(target / "qnx_agent"))
+
+    def hang(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(cmd="ntox86_64-gcov", timeout=60)
+
+    monkeypatch.setattr(symbolizer.subprocess, "run", hang)
+
+    with pytest.raises(RunnerError) as excinfo:
+        symbolize_frame(
+            _frame(), mode="gcov", gcno=gcno, source_root=target, gcov="ntox86_64-gcov"
+        )
+
+    assert "timeout" in str(excinfo.value).lower()
+
+
 def test_pc_mode_symbolizes_pcs_through_addr2line(tmp_path: Path) -> None:
     target = _repo(tmp_path)
     source = target / "fixtures" / "hal.c"
-    elf = tmp_path / "hal.elf"
+    elf = target / "hal.elf"
     elf.write_bytes(b"\x7fELF")
     # addr2line -f prints the function name, then the `file:line`, per PC.
     addr2line = _tool(
         tmp_path,
         "ntox86_64-addr2line",
-        f"printf 'hal_post\\n{source}:3\\n'\n"
-        f"printf 'hal_recover\\n{source}:9\\n'\n",
+        _check_block(tmp_path)
+        + "test \"$1\" = '-f' && test \"$2\" = '-C' && test \"$3\" = '-e'\n"
+        + f"test \"$4\" = '{elf}'\n"
+        + "test \"$#\" -eq 6\n"
+        + "test \"$5\" = '0x400100' && test \"$6\" = '0x400200'\n"
+        + f"printf 'hal_post\\n{source}:3\\n'\n"
+        + f"printf 'hal_recover\\n{source}:9\\n'\n",
     )
 
     harvest = symbolize_frame(
@@ -211,6 +332,70 @@ def test_pc_mode_symbolizes_pcs_through_addr2line(tmp_path: Path) -> None:
     assert harvest.lines == {"fixtures/hal.c": {3: 1, 9: 1}}
     # Repo-relative, never the host-absolute staging path.
     assert all(not Path(file).is_absolute() for file in harvest.lines)
+    # addr2line takes an absolute ELF; it needs no staging cwd.
+    _assert_invocations(
+        tmp_path,
+        ["-f", "-C", "-e", str(elf), "0x400100", "0x400200"],
+        cwd_check=lambda cwd: cwd.is_dir(),
+    )
+
+
+def test_pc_location_accepts_a_discriminator_suffix(tmp_path: Path) -> None:
+    target = _repo(tmp_path)
+    source = target / "fixtures" / "hal.c"
+    elf = tmp_path / "hal.elf"
+    elf.write_bytes(b"\x7fELF")
+    addr2line = _tool(
+        tmp_path,
+        "ntox86_64-addr2line",
+        f"printf 'hal_post\\n{source}:3 (discriminator 1)\\n'\n"
+        f"printf 'hal_recover\\n{source}:9\\n'\n",
+    )
+
+    harvest = symbolize_frame(
+        _frame(mode="pc"), mode="pc", elf=elf, source_root=target, addr2line=addr2line
+    )
+
+    assert harvest.lines == {"fixtures/hal.c": {3: 1, 9: 1}}
+
+
+def test_pc_harvest_fails_when_any_pc_is_unresolved(tmp_path: Path) -> None:
+    target = _repo(tmp_path)
+    source = target / "fixtures" / "hal.c"
+    elf = tmp_path / "hal.elf"
+    elf.write_bytes(b"\x7fELF")
+    addr2line = _tool(
+        tmp_path,
+        "ntox86_64-addr2line",
+        f"printf 'hal_post\\n{source}:3\\n'\n"
+        "printf '??\\n??:0\\n'\n",
+    )
+
+    with pytest.raises(RunnerError) as excinfo:
+        symbolize_frame(
+            _frame(mode="pc"), mode="pc", elf=elf, source_root=target, addr2line=addr2line
+        )
+
+    assert "partial" in str(excinfo.value).lower()
+
+
+def test_pc_harvest_fails_when_addr2line_answers_fewer_pcs_than_sent(
+    tmp_path: Path,
+) -> None:
+    target = _repo(tmp_path)
+    source = target / "fixtures" / "hal.c"
+    elf = tmp_path / "hal.elf"
+    elf.write_bytes(b"\x7fELF")
+    addr2line = _tool(
+        tmp_path, "ntox86_64-addr2line", f"printf 'hal_post\\n{source}:3\\n'"
+    )
+
+    with pytest.raises(RunnerError) as excinfo:
+        symbolize_frame(
+            _frame(mode="pc"), mode="pc", elf=elf, source_root=target, addr2line=addr2line
+        )
+
+    assert "returned 2 lines for 2 PCs" in str(excinfo.value)
 
 
 def test_pc_mode_without_an_elf_is_a_clean_value_error(tmp_path: Path) -> None:
@@ -235,6 +420,31 @@ def test_pc_addr2line_failure_raises_runner_error(tmp_path: Path) -> None:
         symbolize_frame(
             _frame(mode="pc"), mode="pc", elf=elf, source_root=target, addr2line=addr2line
         )
+
+
+def test_pc_addr2line_timeout_is_a_runner_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "repo"
+    target.mkdir()
+    elf = tmp_path / "hal.elf"
+    elf.write_bytes(b"\x7fELF")
+
+    def hang(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(cmd="ntox86_64-addr2line", timeout=60)
+
+    monkeypatch.setattr(symbolizer.subprocess, "run", hang)
+
+    with pytest.raises(RunnerError) as excinfo:
+        symbolize_frame(
+            _frame(mode="pc"),
+            mode="pc",
+            elf=elf,
+            source_root=target,
+            addr2line="ntox86_64-addr2line",
+        )
+
+    assert "timeout" in str(excinfo.value).lower()
 
 
 def test_pc_payload_must_be_whole_pcs(tmp_path: Path) -> None:
@@ -298,6 +508,28 @@ def test_paths_outside_the_source_root_are_rejected_not_keyed(
 
     assert symbolizer._repo_relative(str(outside), target) is None
     assert symbolizer._repo_relative("../outside/hal.c", target) is None
+    # A basename that exists only outside the repo must not be remapped onto it.
+    assert symbolizer._repo_relative("hal.c", target) is None
+
+
+def test_dotdot_is_resolved_against_the_recorded_compilation_dir(tmp_path: Path) -> None:
+    target = _repo(tmp_path)
+
+    assert (
+        symbolizer._repo_relative("../fixtures/hal.c", target, target / "qnx_agent")
+        == "fixtures/hal.c"
+    )
+    # Same string against a compilation dir that escapes the repo must not pass.
+    assert symbolizer._repo_relative("../fixtures/hal.c", target, tmp_path) is None
+
+
+def test_a_symlink_that_escapes_the_repo_is_rejected(tmp_path: Path) -> None:
+    target = _repo(tmp_path)
+    outside = tmp_path / "outside.c"
+    outside.write_text(SAMPLE_SOURCE, encoding="utf-8")
+    (target / "fixtures" / "link.c").symlink_to(outside)
+
+    assert symbolizer._repo_relative("fixtures/link.c", target) is None
 
 
 def test_pc_mode_rejects_a_path_outside_the_source_root(tmp_path: Path) -> None:
@@ -311,8 +543,13 @@ def test_pc_mode_rejects_a_path_outside_the_source_root(tmp_path: Path) -> None:
         "ntox86_64-addr2line",
         f"printf 'hal_post\\n{outside}:3\\n'\n",
     )
+    one_pc = PC_PAYLOAD[:8]
 
     with pytest.raises(ValueError, match="outside"):
         symbolize_frame(
-            _frame(mode="pc"), mode="pc", elf=elf, source_root=target, addr2line=addr2line
+            _frame(one_pc, mode="pc"),
+            mode="pc",
+            elf=elf,
+            source_root=target,
+            addr2line=addr2line,
         )

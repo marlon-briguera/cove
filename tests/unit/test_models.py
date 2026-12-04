@@ -498,3 +498,44 @@ def test_atomic_write_never_stages_beside_target_on_exdev(tmp_path, monkeypatch)
     assert list(repo.glob(".*.tmp")) == []
     assert not path.exists()
     assert list((repo / ".scratch").glob(".*.tmp")) == []
+
+
+def test_staging_dir_refuses_a_symlinked_scratch_that_escapes(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (repo / ".scratch").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="outside"):
+        _staging_dir(repo / "coverage.lock")
+
+    assert not list(outside.iterdir()), "a symlink must never widen the staging root"
+
+
+def test_staging_dir_refuses_a_checkout_under_the_host_temp_dir(tmp_path, monkeypatch):
+    fake_tmp = tmp_path / "faketmp"
+    fake_tmp.mkdir()
+    monkeypatch.setattr("cove.models.tempfile.gettempdir", lambda: str(fake_tmp))
+    repo = fake_tmp / "repo"
+    (repo / ".git").mkdir(parents=True)
+
+    with pytest.raises(ValueError, match="host temp"):
+        _staging_dir(repo / "coverage.lock")
+
+    assert not (repo / ".scratch").exists()
+
+
+def test_staging_dir_with_require_repo_refuses_an_external_input(tmp_path, monkeypatch):
+    # pytest's basetemp lives inside this checkout, so simulate a path with no
+    # checkout above it (the real /opt or /tmp case).
+    monkeypatch.setattr("cove.models._repo_root", lambda path: None)
+    outside = tmp_path / "external" / "cove.ifs"
+    outside.parent.mkdir()
+    outside.write_bytes(b"ifs")
+
+    with pytest.raises(ValueError, match="no git checkout"):
+        _staging_dir(outside, require_repo=True)
+
+    # Nothing may be created beside an external --ifs.
+    assert sorted(p.name for p in outside.parent.iterdir()) == ["cove.ifs"]
