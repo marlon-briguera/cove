@@ -64,8 +64,8 @@ def test_make_check_full_refuses_a_space_padded_qnx_sdp(tmp_path: Path) -> None:
 
 def test_make_refuses_a_command_line_qnx_sdp(tmp_path: Path) -> None:
     # GNU Make 4.4.1 strips leading whitespace from command-line assignments
-    # before export, so a padded QNX_SDP= would arrive clean and the gate would
-    # pass. Refuse the origin.
+    # before export, so a padded QNX_SDP= would arrive clean and the SDK
+    # prerequisite check would pass. Refuse the origin.
     fake_sdk = tmp_path / "sdk"
     fake_sdk.mkdir()
     (fake_sdk / "qnxsdp-env.sh").write_text("", encoding="utf-8")
