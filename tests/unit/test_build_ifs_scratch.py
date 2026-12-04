@@ -1,0 +1,67 @@
+"""Guard tests for scripts/build_ifs.sh: QNX SDP knob and scratch containment.
+
+Every case fails before the SDP env script is sourced, so no QNX 8.0 install and
+no build is needed. Anything created outside ``.scratch`` is removed again.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts" / "build_ifs.sh"
+# A place outside the checkout's .scratch. Never created: the script must refuse.
+OUTSIDE = ROOT.parent
+
+
+def _run(tmp_path: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    sdp = tmp_path / "sdp"
+    sdp.mkdir(exist_ok=True)
+    (sdp / "qnxsdp-env.sh").write_text("", encoding="utf-8")
+    return subprocess.run(
+        ["bash", str(SCRIPT)],
+        cwd=ROOT,
+        env={**os.environ, "QNX_SDP": str(sdp), **env},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def test_blank_qnx_sdp_is_refused_not_defaulted(tmp_path: Path) -> None:
+    for blank in ("", "   ", "\t"):
+        result = _run(tmp_path, QNX_SDP=blank)
+
+        assert result.returncode == 1, (blank, result.stderr)
+        assert "QNX SDP not found" in result.stderr, result.stderr
+
+
+def test_scratch_outside_the_checkout_scratch_is_refused(tmp_path: Path) -> None:
+    # tmp_path itself is under .scratch/pytest, so use a path known to exist
+    # outside it; the script must refuse before creating anything there.
+    outside = OUTSIDE / "guard-scratch-refused"
+    assert not outside.exists()
+    result = _run(tmp_path, COVE_SCRATCH_DIR=str(outside))
+
+    assert result.returncode == 1, result.stderr
+    assert "outside" in result.stderr, result.stderr
+    assert not outside.exists(), "refused dir was created"
+
+
+def test_symlinked_scratch_component_is_refused(tmp_path: Path) -> None:
+    scratch = Path(tempfile.mkdtemp(dir=ROOT / ".scratch", prefix="guard-"))
+    try:
+        (scratch / "real").mkdir()
+        (scratch / "link").symlink_to(scratch / "real", target_is_directory=True)
+
+        result = _run(tmp_path, COVE_SCRATCH_DIR=str(scratch / "link"))
+
+        assert result.returncode == 1, result.stderr
+        assert "symlink" in result.stderr, result.stderr
+        assert not (scratch / "link" / "tmp").exists(), "symlinked dir was followed"
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)

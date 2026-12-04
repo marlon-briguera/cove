@@ -70,6 +70,15 @@ EXPECTED_DIFFS = {
         ("!", SEEDED_DRIFTS["never-hit-qnx-only"]),
     )
 }
+EXPECTED_DIVERGENCES = [
+    ("fixtures/hal_qnx.c", 42, 1, 2),
+    ("fixtures/hal_qnx.c", 44, 1, 2),
+    ("fixtures/hal_qnx.c", 57, 0, 1),
+]
+EXPECTED_CLI_DIVERGENCES = [
+    f"  ! {file}:{line}  run1={run1}, run2={run2}"
+    for file, line, run1, run2 in EXPECTED_DIVERGENCES
+]
 
 
 def _available() -> bool:
@@ -275,6 +284,9 @@ def _assert_seeded_drifts(result) -> None:
 # ---- exact CLI / HTML drift assertions ------------------------------------
 
 _DIFF_LINE = re.compile(r"^  (?P<symbol>[-+~!]) (?P<location>[^\s]+:\d+)(?:  |$)")
+# Any diff-shaped line: symbol and a location, with or without trailing text.
+_DRIFT_CANDIDATE = re.compile(r"^  [-+~!] ")
+_DIVERGENCE_LINE = re.compile(r"  ! [^\s]+:\d+  run1=-?\d+, run2=-?\d+")
 
 
 def _cli_diff_entries(stdout: str) -> list[tuple[str, str]]:
@@ -291,62 +303,145 @@ def _cli_diff_entries(stdout: str) -> list[tuple[str, str]]:
 
 
 class _TbodyRows(HTMLParser):
-    """Collect cell text of every ``<tr>`` inside a ``<tbody>``."""
+    """Collect each ``<table>``'s caption and every ``<tbody>`` row.
+
+    Every row is validated as it is read: an empty ``<tr>``, an unclosed
+    ``<tr>``/``<td>``, or a cell outside a row raises instead of silently
+    vanishing from a later comparison.
+    """
 
     def __init__(self) -> None:
         super().__init__()
-        self.rows: list[list[str]] = []
+        self.tables: list[tuple[str, list[list[str]]]] = []
+        self._rows: list[list[str]] | None = None
+        self._caption: list[str] | None = None
+        self._caption_text = ""
         self._tbody = 0
         self._row: list[str] | None = None
         self._cell: list[str] | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag == "tbody":
+        if tag == "table":
+            assert self._rows is None, "nested <table>"
+            self._rows = []
+            self._caption_text = ""
+        elif tag == "caption":
+            assert self._rows is not None, "caption outside <table>"
+            self._caption = []
+        elif tag == "tbody":
+            assert self._rows is not None, "tbody outside <table>"
             self._tbody += 1
         elif tag == "tr" and self._tbody:
+            assert self._row is None, "nested <tr> before </tr>"
             self._row = []
         elif tag in ("td", "th") and self._row is not None:
+            assert self._cell is None, "nested cell before </td>"
             self._cell = []
 
     def handle_data(self, data: str) -> None:
         if self._cell is not None:
             self._cell.append(data)
+        elif self._caption is not None:
+            self._caption.append(data)
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "tbody":
+            assert self._tbody > 0, "stray </tbody>"
+            assert self._row is None and self._cell is None, (
+                "unclosed <tr>/<td> before </tbody>"
+            )
             self._tbody -= 1
-        elif tag in ("td", "th") and self._cell is not None:
-            assert self._row is not None
-            self._row.append("".join(self._cell).strip())
-            self._cell = None
-        elif tag == "tr" and self._row is not None:
-            self.rows.append(self._row)
+        elif tag in ("td", "th"):
+            if self._tbody:
+                assert self._row is not None and self._cell is not None, (
+                    "stray cell close"
+                )
+                self._row.append("".join(self._cell).strip())
+                self._cell = None
+            else:
+                assert self._cell is None, "cell outside <tbody>"
+        elif tag == "tr" and self._rows is not None and self._tbody:
+            assert self._row is not None, "stray </tr>"
+            assert self._cell is None, "unclosed <td> in row"
+            assert self._row, "empty <tr> in <tbody>"
+            self._rows.append(self._row)
             self._row = None
+        elif tag == "caption":
+            assert self._caption is not None, "stray </caption>"
+            assert self._cell is None, "caption inside a cell"
+            self._caption_text = "".join(self._caption).strip()
+            self._caption = None
+        elif tag == "table":
+            assert self._rows is not None, "stray </table>"
+            assert self._tbody == 0 and self._row is None and self._cell is None, (
+                "unclosed <tbody>/<tr>/<td> before </table>"
+            )
+            caption = self._caption_text
+            self.tables.append((caption, self._rows))
+            self._rows = self._caption = None
+            self._caption_text = ""
+
+    def finish(self) -> list[tuple[str, list[list[str]]]]:
+        self.close()
+        assert self._rows is None, "unclosed <table> at EOF"
+        assert self._tbody == 0, "unclosed <tbody> at EOF"
+        assert self._row is None and self._cell is None, "unclosed <tr>/<td> at EOF"
+        return self.tables
 
 
 DRIFT_SYMBOLS = set(SYMBOL.values())
+DRIFT_CAPTION = (
+    "Four drift classes: newly-uncovered (-), "
+    "covered-but-expected-zero (+), stale (~), never-hit-qnx-only (!)"
+)
+DIVERGENCE_CAPTION = "Dual-harvest divergence"
 
 
-def _html_rows(report: str) -> list[list[str]]:
-    """Every ``<tbody>`` row, in document order, duplicates and oddities intact."""
+def _html_tables(report: str) -> list[tuple[str, list[list[str]]]]:
     parser = _TbodyRows()
     parser.feed(report)
-    return parser.rows
+    return parser.finish()
 
 
 def _html_drift_rows(report: str) -> list[tuple[str, str]]:
     """Every drift row as ``(symbol, file:line)``: a list, duplicates kept.
 
-    A row starting with a drift symbol but missing its location cell is malformed
-    and raises rather than being dropped from the comparison.
+    The drift table is either absent (zero rows) or present exactly once, and
+    every row must have all six cells with a known symbol and a ``file:line``.
     """
+    tables = [rows for caption, rows in _html_tables(report) if caption == DRIFT_CAPTION]
+    assert len(tables) <= 1, f"{len(tables)} drift tables in report"
+    if not tables:
+        return []
     rows: list[tuple[str, str]] = []
-    for row in _html_rows(report):
-        if not row or row[0] not in DRIFT_SYMBOLS:
-            continue
-        assert len(row) >= 2, f"drift row has no location cell: {row}"
+    for row in tables[0]:
+        assert len(row) == 6, f"drift row must have 6 cells: {row}"
+        assert row[0] in DRIFT_SYMBOLS, f"unknown drift symbol: {row}"
+        assert re.fullmatch(r"[^\s]+:\d+", row[1]), f"malformed drift location: {row}"
         rows.append((row[0], row[1]))
     return rows
+
+
+_RUN1 = re.compile(r"run 1: (-?\d+) hits?")
+_RUN2 = re.compile(r"run 2: (-?\d+) hits?")
+
+
+def _html_divergence_entries(report: str) -> list[tuple[str, int, int, int]]:
+    """Every divergence row as ``(file, line, run1, run2)``; malformed rows raise."""
+    tables = [
+        rows for caption, rows in _html_tables(report) if caption == DIVERGENCE_CAPTION
+    ]
+    assert len(tables) == 1, f"{len(tables)} divergence tables in report"
+    entries: list[tuple[str, int, int, int]] = []
+    for row in tables[0]:
+        assert len(row) == 3, f"divergence row must have 3 cells: {row}"
+        assert re.fullmatch(r"[^\s]+:\d+", row[0]), f"malformed divergence location: {row}"
+        run1 = _RUN1.fullmatch(row[1])
+        run2 = _RUN2.fullmatch(row[2])
+        assert run1 is not None and run2 is not None, f"malformed divergence counts: {row}"
+        file, line = row[0].rsplit(":", 1)
+        entries.append((file, int(line), int(run1.group(1)), int(run2.group(1))))
+    return entries
 
 
 def _cli_summary_lines(stdout: str) -> list[str]:
@@ -543,11 +638,21 @@ def unstable_run(built_ifs: Path, seeded_ifs: Path):
 
 
 def _cli_divergence_entries(stdout: str) -> list[str]:
-    """Every ``  ! file:line  run1=A, run2=B`` line, whole line."""
-    return [
-        line for line in stdout.splitlines()
-        if re.fullmatch(r"  ! [^\s]+:\d+  run1=-?\d+, run2=-?\d+", line)
-    ]
+    """Every candidate diff line, required to be a well-formed divergence.
+
+    Any line carrying the diff prefix (``  - ``, ``  + ``, ``  ~ ``, ``  ! ``)
+    is collected, so a drift row or a malformed line fails here instead of being
+    dropped from the comparison. An UNSTABLE plan must have zero drift rows.
+    """
+    entries: list[str] = []
+    for line in stdout.splitlines():
+        if _DRIFT_CANDIDATE.match(line) is None:
+            continue
+        assert _DIVERGENCE_LINE.fullmatch(line), (
+            f"malformed diff/divergence line: {line!r}"
+        )
+        entries.append(line)
+    return entries
 
 
 def test_live_cli_plan_reports_unstable_and_blocks_the_drift_diff(
@@ -573,16 +678,12 @@ def test_live_cli_plan_reports_unstable_and_blocks_the_drift_diff(
     assert "DEMO MODE" not in planned.stdout, out
     # The complete divergence set: line 57 itself, plus the two hal_trace() body
     # lines each extra call reaches. Anything else, or anything missing, fails.
-    assert _cli_divergence_entries(planned.stdout) == [
-        "  ! fixtures/hal_qnx.c:42  run1=1, run2=2",
-        "  ! fixtures/hal_qnx.c:44  run1=1, run2=2",
-        "  ! fixtures/hal_qnx.c:57  run1=0, run2=1",
-    ], out
+    assert _cli_divergence_entries(planned.stdout) == EXPECTED_CLI_DIVERGENCES, out
     assert "drift diff blocked" in planned.stdout, out
     # Fail-closed: an UNSTABLE verdict renders zero drift rows, CLI and HTML.
     report = html.read_text(encoding="utf-8")
     _assert_zero_drift_rows(planned.stdout, report)
-    assert "fixtures/hal_qnx.c:57" in report
+    assert _html_divergence_entries(report) == EXPECTED_DIVERGENCES, report
     banner = re.search(r'id="demo-banner"[^>]*>', report)
     assert banner is not None and "hidden" in banner.group(0)
     # Plan is read-only: the baseline text stays byte-identical.
@@ -607,11 +708,9 @@ def test_live_cli_apply_refuses_unstable_and_leaves_the_lock_untouched(
         str(run / "probe.html"),
         path_prefix=bindir,
     )
-    assert _cli_divergence_entries(probed.stdout) == [
-        "  ! fixtures/hal_qnx.c:42  run1=1, run2=2",
-        "  ! fixtures/hal_qnx.c:44  run1=1, run2=2",
-        "  ! fixtures/hal_qnx.c:57  run1=0, run2=1",
-    ], probed.stdout
+    assert _cli_divergence_entries(probed.stdout) == EXPECTED_CLI_DIVERGENCES, (
+        probed.stdout
+    )
 
     _reset_shim(run)
     applied, _ = _run_cli(

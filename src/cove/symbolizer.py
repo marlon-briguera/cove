@@ -37,7 +37,20 @@ _LOCATION = re.compile(r"^(?P<file>.+?):(?P<line>\d+)(?:\s+\(discriminator\s+\d+
 _TOOL_TIMEOUT_S = 60
 
 
-def find_tool(name: str, *, sdp: Path = QNX_SDP) -> str | None:
+def _default_sdp() -> Path | None:
+    """``QNX_SDP`` from the environment, defaulting only when it is unset.
+
+    An explicitly blank ``QNX_SDP`` names no SDK at all (``None``): it is never
+    silently read as the default SDP or as the current directory.
+    """
+    value = os.environ.get("QNX_SDP")
+    if value is None:
+        return QNX_SDP
+    text = value.strip()
+    return Path(text) if text else None
+
+
+def find_tool(name: str, *, sdp: Path | None = None) -> str | None:
     """Locate a QNX host tool on ``PATH`` or in the SDP's ``host/*/*/usr/bin``.
 
     The result is absolute: host tools run with cwd=.scratch/, so a relative
@@ -48,7 +61,10 @@ def find_tool(name: str, *, sdp: Path = QNX_SDP) -> str | None:
         # absolute(), not abspath(): abspath lexically collapses 'bin/..' even
         # when 'bin' is a symlink, which would miss the real tool.
         return str(Path(found).absolute())
-    for candidate in sorted(sdp.glob("/".join(_HOST_GLOB) + f"/{name}")):
+    directory = sdp if sdp is not None else _default_sdp()
+    if directory is None:
+        return None
+    for candidate in sorted(directory.glob("/".join(_HOST_GLOB) + f"/{name}")):
         if candidate.is_file():
             return str(Path(candidate).absolute())
     return None
@@ -74,9 +90,13 @@ def _tool(name: str, override: str | Path | None) -> str:
         return str(Path(found).absolute())
     found = find_tool(name)
     if found is None:
-        raise ValueError(
-            f"{name} not found on PATH or under {QNX_SDP}/host/*/*/usr/bin"
+        directory = _default_sdp()
+        where = (
+            f"{directory}/host/*/*/usr/bin"
+            if directory is not None
+            else "an SDP (QNX_SDP is set but blank)"
         )
+        raise ValueError(f"{name} not found on PATH or under {where}")
     return found
 
 

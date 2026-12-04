@@ -12,26 +12,57 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-QNX_SDP="${QNX_SDP:-/home/pancho/qnx800}"
+# A QNX_SDP set to '' means "blank", not "use the default": only an unset one
+# gets /home/pancho/qnx800. The regular-file check below rejects blank too.
+QNX_SDP="${QNX_SDP-/home/pancho/qnx800}"
 
-if [ -z "${QNX_SDP// /}" ] || [ ! -f "$QNX_SDP/qnxsdp-env.sh" ]; then
+if [ -z "${QNX_SDP//[[:space:]]/}" ] || [ ! -f "$QNX_SDP/qnxsdp-env.sh" ]; then
     echo "build_ifs.sh: QNX SDP not found at ${QNX_SDP:-<empty>}" \
          "(qnxsdp-env.sh must be a regular file)" >&2
     exit 1
 fi
 
 # Callers may pin every intermediate inside their own per-run scratch dir; the
-# default is the checkout's .scratch/. A symlink would let mkifs write elsewhere.
+# default is the checkout's .scratch/. A symlink anywhere on the path would let
+# mkifs write elsewhere, so every component is checked before anything is created.
 SCRATCH="${COVE_SCRATCH_DIR:-$ROOT/.scratch}"
-if [ -L "$SCRATCH" ] || { [ -e "$SCRATCH" ] && [ ! -d "$SCRATCH" ]; }; then
-    echo "build_ifs.sh: refusing scratch dir $SCRATCH (symlink or not a directory)" >&2
-    exit 1
-fi
+python3 - "$ROOT" "$SCRATCH" <<'PY' || exit 1
+import os
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1]).resolve()
+scratch = Path(sys.argv[2])
+scratch_root = root / ".scratch"
+
+
+def fail(message: str) -> None:
+    sys.exit(f"build_ifs.sh: refusing scratch dir: {message}")
+
+
+if not scratch.is_absolute():
+    fail(f"{scratch} is not absolute")
+# Lexical first: '..' is collapsed without following links, so every component
+# below .scratch can be checked for being a symlink in its own right.
+lexical = Path(os.path.normpath(scratch))
+if lexical != scratch_root and not lexical.is_relative_to(scratch_root):
+    fail(f"{scratch} is outside {scratch_root}")
+if scratch_root.is_symlink():
+    fail(f"{scratch_root} is a symlink")
+current = scratch_root
+for part in lexical.relative_to(scratch_root).parts:
+    current /= part
+    if current.is_symlink():
+        fail(f"{current} is a symlink")
+for child in (lexical / "tmp", lexical / "mkifs"):
+    if child.is_symlink():
+        fail(f"{child} is a symlink")
+# And the real path must still land inside .scratch (defence in depth).
+resolved = lexical.resolve()
+if resolved != scratch_root and not resolved.is_relative_to(scratch_root):
+    fail(f"{scratch} resolves outside {scratch_root} ({resolved})")
+PY
 mkdir -p "$SCRATCH"
-if [ -L "$SCRATCH" ] || [ ! -d "$SCRATCH" ]; then
-    echo "build_ifs.sh: scratch dir $SCRATCH is not a real directory" >&2
-    exit 1
-fi
 
 # shellcheck disable=SC1091
 source "$QNX_SDP/qnxsdp-env.sh"

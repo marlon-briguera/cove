@@ -919,6 +919,38 @@ def test_real_ntox86_64_gcov_is_discoverable() -> None:
     assert Path(found).is_file()
 
 
+def test_find_tool_honours_qnx_sdp_when_sdp_is_not_passed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A non-default SDK on QNX_SDP, with no host tool anywhere on PATH.
+    sdk = tmp_path / "fake-sdk"
+    tool = sdk / "host" / "linux" / "x86_64" / "usr" / "bin" / "ntox86_64-gcov"
+    tool.parent.mkdir(parents=True)
+    tool.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    tool.chmod(0o755)
+    empty = tmp_path / "empty-path"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    monkeypatch.setenv("QNX_SDP", str(sdk))
+
+    assert symbolizer.find_tool("ntox86_64-gcov") == str(tool.resolve())
+    assert symbolizer.find_tool("ntox86_64-addr2line") is None
+
+
+def test_find_tool_a_blank_qnx_sdp_is_not_the_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Blank means "no SDK", never a silent fall back to /home/pancho/qnx800.
+    empty = tmp_path / "empty-path"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    monkeypatch.setenv("QNX_SDP", "   ")
+
+    assert symbolizer.find_tool("ntox86_64-gcov") is None
+    with pytest.raises(ValueError, match="QNX_SDP is set but blank"):
+        symbolizer._tool("ntox86_64-gcov", None)
+
+
 def test_paths_outside_the_source_root_are_rejected_not_keyed(
     tmp_path: Path,
 ) -> None:
