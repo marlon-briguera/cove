@@ -92,10 +92,14 @@ def _plan(args: argparse.Namespace, argv: list[str] | None = None) -> int:
 
     html_path = Path(args.html)
     lock_path = Path(args.lock)
-    if html_path.resolve() == lock_path.resolve() or (
-        args.file is not None
-        and html_path.resolve() == Path(args.file).resolve()
-    ):
+    try:
+        overwrites = html_path.resolve() == lock_path.resolve() or (
+            args.file is not None
+            and html_path.resolve() == Path(args.file).resolve()
+        )
+    except OSError as error:
+        return _error(f"cannot resolve --html {html_path}: {error}")
+    if overwrites:
         return _error(f"--html {html_path} would overwrite a plan input; pick another path")
 
     repro = _repro_command(args, argv)

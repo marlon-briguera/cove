@@ -40,8 +40,8 @@ demo-smoke:
 	done; \
 	drifts=$$(printf '%s\n' "$$out" | grep -E '^  [-+~!] '); \
 	[ -n "$$drifts" ] || { echo "demo-smoke: FAIL no drift diff lines" >&2; exit 1; }; \
-	for expected in "- fixtures/hal_qnx.c:39" "+ fixtures/hal_qnx.c:55" \
-		"~ fixtures/hal_qnx.c:999" "! fixtures/hal_qnx.c:57"; do \
+	for expected in "- fixtures/hal_qnx.c:39 " "+ fixtures/hal_qnx.c:55 " \
+		"~ fixtures/hal_qnx.c:999 " "! fixtures/hal_qnx.c:57 "; do \
 		printf '%s\n' "$$drifts" | grep -qF -- "$$expected" || \
 			{ echo "demo-smoke: FAIL missing diff line $$expected" >&2; exit 1; }; \
 	done; \

@@ -291,6 +291,25 @@ def test_plan_html_write_exdev_exits_two_without_leaving_temp_files(
     assert list((ROOT / ".scratch").glob(".*.tmp")) == []
 
 
+def test_plan_unresolvable_path_exits_two_instead_of_leaking_oserror(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    html = tmp_path / "report.html"
+
+    def loop(self: Path, *args: object, **kwargs: object) -> Path:
+        raise OSError(errno.ELOOP, "too many levels of symbolic links")
+
+    monkeypatch.setattr(Path, "resolve", loop)
+
+    code = main(["plan", "--demo", "--lock", str(LOCK), "--html", str(html)])
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "symbolic links" in captured.err
+    assert captured.out == ""
+    assert not html.exists()
+
+
 def test_plan_repro_command_replays_the_effective_arguments(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

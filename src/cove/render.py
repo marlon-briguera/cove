@@ -239,8 +239,9 @@ def render_html(result: PlanResult, lock_path: str | None = None) -> str:
     if lock_path is None:
         lock_path = "fixtures/coverage.lock" if result.demo_mode else "coverage.lock"
     mode = ["--demo"] if result.demo_mode else []
-    apply_command = shlex.join(["cove", "apply", *mode, "--lock", lock_path])
-    undo_command = shlex.join(["cove", "undo", "--lock", lock_path])
+    # "=" keeps a path like "-baseline.lock" a value, not a flag, after copying.
+    apply_command = shlex.join(["cove", "apply", *mode, f"--lock={lock_path}"])
+    undo_command = shlex.join(["cove", "undo", f"--lock={lock_path}"])
     repro = result.repro_command or "(no reproduction command recorded)"
     blocks = [
         _command_block(
@@ -268,7 +269,7 @@ def render_html(result: PlanResult, lock_path: str | None = None) -> str:
                 f"Plan only {summary.file}",
                 f"cmd-file-{index}",
                 shlex.join(
-                    ["cove", "plan", *mode, "--lock", lock_path, "--file", summary.file]
+                    ["cove", "plan", *mode, f"--lock={lock_path}", f"--file={summary.file}"]
                 ),
                 "Narrows the drift diff to this file.",
             )

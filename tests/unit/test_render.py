@@ -231,9 +231,11 @@ def test_html_apply_and_undo_quote_the_actual_selected_lock_path() -> None:
 
     # The page shows the shell-quoted command; a copy-paste replays the args.
     assert shlex.split(_commands(text, "cmd-apply")) == [
-        "cove", "apply", "--demo", "--lock", lock,
+        "cove", "apply", "--demo", f"--lock={lock}",
     ]
-    assert shlex.split(_commands(text, "cmd-undo")) == ["cove", "undo", "--lock", lock]
+    assert shlex.split(_commands(text, "cmd-undo")) == [
+        "cove", "undo", f"--lock={lock}",
+    ]
     # Escaping happens after quoting, so the lock path cannot inject markup.
     assert 'co&amp;ver &quot;x&quot;' in text
 
@@ -242,7 +244,7 @@ def test_html_apply_drops_demo_flag_for_a_live_plan() -> None:
     text = render_html(_pass_result(), lock_path="ci/coverage.lock")
 
     assert shlex.split(_commands(text, "cmd-apply")) == [
-        "cove", "apply", "--lock", "ci/coverage.lock",
+        "cove", "apply", "--lock=ci/coverage.lock",
     ]
 
 
@@ -255,7 +257,7 @@ def test_html_defaults_to_coverage_lock_for_a_nonexistent_lock_path_omitted_plan
 
     text = render_html(result)
 
-    assert "--lock fixtures/coverage.lock" in _commands(text, "cmd-apply")
+    assert "--lock=fixtures/coverage.lock" in _commands(text, "cmd-apply")
 
 
 def test_html_offers_a_copyable_plan_command_for_every_file() -> None:
@@ -272,9 +274,20 @@ def test_html_offers_a_copyable_plan_command_for_every_file() -> None:
 
     for index, file in enumerate(("fixtures/hal_qnx.c", "fixtures/other file.c")):
         assert shlex.split(_commands(text, f"cmd-file-{index}")) == [
-            "cove", "plan", "--demo", "--lock", "fixtures/coverage.lock", "--file", file,
+            "cove", "plan", "--demo", "--lock=fixtures/coverage.lock", f"--file={file}",
         ]
         assert f'data-copy="cmd-file-{index}"' in text
+
+
+def test_html_joins_lock_and_file_with_equals_so_dashed_paths_stay_values() -> None:
+    base = _drift_result()
+    result = replace(base, files=(FileSummary("-baseline.lock", 1, 1, 0, 0, 4),))
+
+    text = render_html(result, lock_path="-baseline.lock")
+
+    for element_id in ("cmd-apply", "cmd-undo", "cmd-file-0"):
+        assert "--lock=-baseline.lock" in _commands(text, element_id)
+    assert "--file=-baseline.lock" in _commands(text, "cmd-file-0")
 
 
 def test_html_demo_banner_is_visible_for_a_demo_result() -> None:
