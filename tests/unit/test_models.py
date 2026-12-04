@@ -3,6 +3,8 @@
 import dataclasses
 import hashlib
 import json
+import os
+from pathlib import Path
 
 import pytest
 
@@ -10,6 +12,7 @@ from cove.models import (
     FileLock,
     Harvest,
     Lockfile,
+    PlanResult,
     apply_lockfile,
     load_lockfile,
     save_lockfile,
@@ -42,6 +45,12 @@ def test_sha256_file_matches_hashlib(tmp_path):
     assert sha256_file(path) == hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def test_pytest_temp_files_stay_in_repo_scratch(tmp_path, request):
+    scratch = Path(request.config.rootpath).resolve() / ".scratch"
+
+    assert scratch in tmp_path.resolve().parents
+
+
 def test_save_writes_sorted_indented_json(tmp_path):
     path = tmp_path / "coverage.lock"
 
@@ -72,12 +81,144 @@ def test_lockfile_round_trips_with_integer_line_keys(tmp_path):
     assert list(loaded.files["fixtures/hal_qnx.c"].expected) == [9, 18, 42]
 
 
+def test_save_sorts_and_dedupes_unsorted_qnx_only_lines(tmp_path):
+    path = tmp_path / "coverage.lock"
+    lock = Lockfile(
+        schema_version=1,
+        fixture_sha256="f" * 64,
+        files={"a.c": FileLock(qnx_only_lines=(44, 42, 42), expected={9: 0, 1: 0})},
+    )
+
+    save_lockfile(lock, path)
+
+    assert json.loads(path.read_text(encoding="utf-8"))["files"]["a.c"]["qnx_only_lines"] == [42, 44]
+    assert load_lockfile(path).files["a.c"] == FileLock(
+        qnx_only_lines=(42, 44), expected={1: 0, 9: 0}
+    )
+
+
+def test_interrupted_write_leaves_lockfile_and_backup_intact(tmp_path, monkeypatch):
+    path = tmp_path / "coverage.lock"
+    _write(path, b'{"schema_version": 1, "fixture_sha256": "old", "files": {}}')
+    apply_lockfile(Harvest(mode="pc", fixture_sha256="a" * 64, lines={"a.c": {1: 1}}), path)
+    backup = path.with_name("coverage.lock.bak")
+    lock_before = path.read_bytes()
+    backup_before = backup.read_bytes()
+
+    real_replace = os.replace
+    calls = 0
+
+    def flaky(src, dst, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OSError("disk full")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr("cove.models.os.replace", flaky)
+
+    with pytest.raises(OSError, match="disk full"):
+        apply_lockfile(Harvest(mode="pc", fixture_sha256="b" * 64, lines={"a.c": {2: 0}}), path)
+
+    assert path.read_bytes() == lock_before
+    assert backup.read_bytes() == backup_before
+    assert list(tmp_path.glob(".*.tmp")) == []
+
+
+def test_apply_keeps_good_backup_when_existing_lock_is_corrupt(tmp_path):
+    path = tmp_path / "coverage.lock"
+    _write(path, b'{"schema_version": 1, "fixture_sha256": "old", "files": {}}')
+    apply_lockfile(Harvest(mode="pc", fixture_sha256="a" * 64, lines={"a.c": {1: 1}}), path)
+    backup = path.with_name("coverage.lock.bak")
+    backup_before = backup.read_bytes()
+    _write(path, b'{"schema_version": 1, "fixture_sha256": "new", "files": {')
+
+    apply_lockfile(Harvest(mode="pc", fixture_sha256="b" * 64, lines={"a.c": {2: 0}}), path)
+
+    assert backup.read_bytes() == backup_before
+    assert load_lockfile(path).fixture_sha256 == "b" * 64
+
+
+@pytest.mark.parametrize(
+    ("payload", "match"),
+    [
+        ({"fixture_sha256": "", "files": {}}, "schema_version"),
+        ({"schema_version": True, "fixture_sha256": "", "files": {}}, "schema_version"),
+        ({"schema_version": 1, "files": {}}, "fixture_sha256"),
+        ({"schema_version": 1, "fixture_sha256": 1, "files": {}}, "fixture_sha256"),
+        ({"schema_version": 1, "fixture_sha256": "", "files": None}, "files"),
+        ({"schema_version": 1, "fixture_sha256": "", "files": {"a.c": {}}}, "qnx_only_lines"),
+        (
+            {"schema_version": 1, "fixture_sha256": "", "files": {"a.c": {"qnx_only_lines": []}}},
+            "expected",
+        ),
+        (
+            {
+                "schema_version": 1,
+                "fixture_sha256": "",
+                "files": {"a.c": {"qnx_only_lines": [True], "expected": {}}},
+            },
+            "qnx_only_lines",
+        ),
+        (
+            {
+                "schema_version": 1,
+                "fixture_sha256": "",
+                "files": {"a.c": {"qnx_only_lines": [], "expected": {"1": True}}},
+            },
+            "expected",
+        ),
+        (
+            {
+                "schema_version": 1,
+                "fixture_sha256": "",
+                "files": {"a.c": {"qnx_only_lines": [], "expected": {"1": "1"}}},
+            },
+            "expected",
+        ),
+        (
+            {
+                "schema_version": 1,
+                "fixture_sha256": "",
+                "files": {"a.c": {"qnx_only_lines": [], "expected": {"x": 1}}},
+            },
+            "expected",
+        ),
+    ],
+)
+def test_load_rejects_malformed_lockfiles(tmp_path, payload, match):
+    path = tmp_path / "coverage.lock"
+    _write(path, json.dumps(payload).encode())
+
+    with pytest.raises(ValueError, match=match):
+        load_lockfile(path)
+
+
 def test_load_rejects_unknown_schema_version(tmp_path):
     path = tmp_path / "coverage.lock"
     _write(path, json.dumps({"schema_version": 2, "fixture_sha256": "", "files": {}}).encode())
 
     with pytest.raises(ValueError, match="schema_version"):
         load_lockfile(path)
+
+
+def test_plan_result_defaults_lock_sha256(tmp_path):
+    result = PlanResult(
+        verdict="PASS",
+        exit_code=0,
+        demo_mode=False,
+        run1_total_hits=1,
+        run2_total_hits=1,
+        qnx_only_hit=0,
+        qnx_only_total=0,
+        qnx_only_lock_hit=0,
+        divergences=(),
+        drifts=(),
+        files=(),
+        repro_command="cove plan",
+    )
+
+    assert result.lock_sha256 == ""
 
 
 def test_apply_backs_up_existing_lock_then_writes_baseline(tmp_path):
@@ -90,7 +231,7 @@ def test_apply_backs_up_existing_lock_then_writes_baseline(tmp_path):
         lines={"fixtures/hal_qnx.c": {42: 1, 18: 0}},
     )
 
-    backup = apply_lockfile(harvest, {"fixtures/hal_qnx.c": {44, 42}}, path)
+    backup = apply_lockfile(harvest, path, {"fixtures/hal_qnx.c": {44, 42}})
 
     assert backup == path.with_name("coverage.lock.bak")
     assert backup.read_bytes() == original
@@ -106,11 +247,24 @@ def test_apply_backs_up_existing_lock_then_writes_baseline(tmp_path):
     )
 
 
+def test_apply_without_qnx_only_map_preserves_existing_lines(tmp_path):
+    path = tmp_path / "coverage.lock"
+    apply_lockfile(
+        Harvest(mode="pc", fixture_sha256="a" * 64, lines={"a.c": {1: 1}}),
+        path,
+        {"a.c": {7, 5}},
+    )
+
+    apply_lockfile(Harvest(mode="pc", fixture_sha256="b" * 64, lines={"a.c": {1: 0}}), path)
+
+    assert load_lockfile(path).files["a.c"] == FileLock(qnx_only_lines=(5, 7), expected={1: 0})
+
+
 def test_apply_without_existing_lock_writes_it_and_skips_backup(tmp_path):
     path = tmp_path / "coverage.lock"
     harvest = Harvest(mode="demo", fixture_sha256="b" * 64, lines={"a.c": {1: 0}})
 
-    apply_lockfile(harvest, {}, path)
+    apply_lockfile(harvest, path)
 
     assert load_lockfile(path).files == {"a.c": FileLock(qnx_only_lines=(), expected={1: 0})}
     assert not path.with_name("coverage.lock.bak").exists()
@@ -119,9 +273,7 @@ def test_apply_without_existing_lock_writes_it_and_skips_backup(tmp_path):
 def test_undo_restores_prior_baseline_and_keeps_backup(tmp_path):
     path = tmp_path / "coverage.lock"
     _write(path, b'{"schema_version": 1, "fixture_sha256": "old", "files": {}}')
-    apply_lockfile(
-        Harvest(mode="pc", fixture_sha256="c" * 64, lines={"a.c": {1: 1}}), {}, path
-    )
+    apply_lockfile(Harvest(mode="pc", fixture_sha256="c" * 64, lines={"a.c": {1: 1}}), path)
 
     undo_lockfile(path)
 

@@ -2,8 +2,8 @@
 
 - **Worktree:** `.worktrees/wt-t001-models-lockfile`
 - **Branch:** `wt/t001-models-lockfile`
-- **Timestamp:** 2026-12-04T1340 PHT
-- **Status:** Complete — ready for independent review
+- **Timestamp:** 2026-12-04T1340 PHT (review round 2 appended)
+- **Status:** Complete — CHANGES_REQUESTED findings 1–6 addressed, ready for re-review
 
 ## Skills Loaded
 - `test-driven-development` (Red -> Green -> Refactor cycle followed)
@@ -46,3 +46,16 @@
 - `apply_lockfile` merges nothing: the written baseline is the observed harvest (that is the apply semantic — promote observed to desired).
 - `qnx_only_map` values are `set[int]`; lock stores them as sorted tuples.
 - `PlanResult` / `DriftItem` / `DivergenceItem` / `FileSummary` are defined here for T-003/T-004 to consume; not yet exercised beyond construction.
+
+## Review Round 2 — CHANGES_REQUESTED Fixes (Sol 6.2)
+
+All six findings fixed test-first. New tests were added to `tests/unit/test_models.py` and failed before the implementation changed.
+
+1. **Atomic backup + lockfile write** — `_atomic_write` writes a sibling `.<name>.<rand>.tmp` then `os.replace`. Both `.bak` and `coverage.lock` use it. A corrupt existing lock no longer clobbers a good `.bak` (the lock is parsed before backing it up; parse failure leaves the previous `.bak` untouched). Regression tests: `test_interrupted_write_leaves_lockfile_and_backup_intact` (injects failure into `os.replace` and asserts the lock, backup and no stray temp file), `test_apply_keeps_good_backup_when_existing_lock_is_corrupt`.
+2. **Apply signature** — `apply_lockfile(harvest, lock_path, qnx_only_map=None)`; the approved 2-arg call works, `None` preserves the existing lock's `qnx_only_lines`, an explicit map overrides. Tests: `test_apply_without_existing_lock_writes_it_and_skips_backup`, `test_apply_without_qnx_only_map_preserves_existing_lines`.
+3. **PlanResult default** — `lock_sha256: str = ""`. Test: `test_plan_result_defaults_lock_sha256`.
+4. **Schema validation** — `load_lockfile` requires `schema_version`, `fixture_sha256`, `files`, per-file `qnx_only_lines` and `expected`; rejects `bool` where an int is required (`type(x) is int`), non-string `fixture_sha256`, non-integer line keys, non-integer hit counts, and missing keys with a per-field `ValueError` message. Test: parametrized `test_load_rejects_malformed_lockfiles` (11 cases).
+5. **Deterministic round-trip** — `save_lockfile` writes `sorted(set(qnx_only_lines))`; `load_lockfile` also dedupes. Test: `test_save_sorts_and_dedupes_unsorted_qnx_only_lines`.
+6. **Scratch-only pytest** — `pyproject.toml` `addopts` gains `--basetemp=.scratch/pytest` (`.scratch/` is gitignored). Test: `test_pytest_temp_files_stay_in_repo_scratch` asserts `tmp_path` lives under the repo's `.scratch/`; a manual `/tmp` listing before/after a run was unchanged (243 entries both times).
+
+**Verification (round 2):** `make check-fast` -> `...........................  [100%]` (27 passed), `compileall` clean.
