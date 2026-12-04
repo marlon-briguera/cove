@@ -40,6 +40,23 @@ def test_blank_qnx_sdp_is_refused_not_defaulted(tmp_path: Path) -> None:
         assert "QNX SDP not found" in result.stderr, result.stderr
 
 
+def test_make_check_full_refuses_a_space_padded_qnx_sdp() -> None:
+    # Make's strip/wildcard would drop the spaces and accept '/sdk ' as '/sdk',
+    # letting the live gate pass with every integration test skipped.
+    result = subprocess.run(
+        ["make", "-o", "check-fast", "check-full"],
+        cwd=ROOT,
+        env={**os.environ, "QNX_SDP": " /home/pancho/qnx800"},
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+
+    assert result.returncode != 0, result.stdout
+    assert "QNX SDP" in result.stderr, result.stderr
+    assert "QNX_SDP=' /home/pancho/qnx800'" in result.stderr, result.stderr
+
+
 def test_scratch_outside_the_checkout_scratch_is_refused(tmp_path: Path) -> None:
     # tmp_path itself is under .scratch/pytest, so use a path known to exist
     # outside it; the script must refuse before creating anything there.

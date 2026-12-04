@@ -6,10 +6,11 @@ IFS_OUT ?= build/cove-x86_64.ifs
 REPORT_OUT ?= out/report.html
 SCRATCH := $(CURDIR)/.scratch
 SCRATCH_TMP := $(SCRATCH)/tmp
-# The wildcard only yields existing paths; -f (below) then rejects a directory.
-# An explicitly empty QNX_SDP stays empty, so it is refused rather than read as /.
+# The recipe checks $QNX_SDP itself: Make's strip/wildcard would silently accept
+# '/home/pancho/qnx800 ' by dropping the space. An explicitly empty QNX_SDP stays
+# empty, so it is refused rather than read as /.
 QNX_SDP ?= /home/pancho/qnx800
-QNX_ENV := $(if $(strip $(QNX_SDP)),$(wildcard $(QNX_SDP)/qnxsdp-env.sh))
+export QNX_SDP
 
 help:
 	@echo "Targets:"
@@ -45,8 +46,8 @@ check-fast: ensure-scratch
 # gate would report success with 0 integration tests ever run.
 check-full: check-fast
 	@missing=""; \
-	if [ ! -f "$(QNX_ENV)" ]; then \
-		missing="$$missing QNX SDP (QNX_SDP='$(QNX_SDP)' has no regular qnxsdp-env.sh)"; \
+	if [ ! -f "$$QNX_SDP/qnxsdp-env.sh" ]; then \
+		missing="$$missing QNX SDP (QNX_SDP='$$QNX_SDP' has no regular qnxsdp-env.sh)"; \
 	fi; \
 	command -v qemu-system-x86_64 >/dev/null 2>&1 || \
 		missing="$$missing qemu-system-x86_64"; \
