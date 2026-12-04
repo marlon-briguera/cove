@@ -2,8 +2,8 @@
 
 - **Worktree:** `.worktrees/wt-t001-models-lockfile`
 - **Branch:** `wt/t001-models-lockfile`
-- **Timestamp:** 2026-12-04T1340 PHT (review round 2 appended)
-- **Status:** Complete — CHANGES_REQUESTED findings 1–6 addressed, ready for re-review
+- **Timestamp:** 2026-12-04T1340 PHT (review rounds 2 and 3 appended)
+- **Status:** Complete — Round 3 CHANGES_REQUESTED (3 items) addressed, ready for re-review
 
 ## Skills Loaded
 - `test-driven-development` (Red -> Green -> Refactor cycle followed)
@@ -22,7 +22,7 @@
 - Models: `Harvest`, `FileLock`, `Lockfile`, `DriftItem`, `DivergenceItem`, `FileSummary`, `PlanResult` (all `@dataclass(frozen=True)`)
 - `save_lockfile(lock, path)` — `json.dumps(..., indent=2, sort_keys=True)` + trailing newline
 - `load_lockfile(path)` — parses int line keys, raises `ValueError` on unsupported `schema_version`
-- `apply_lockfile(harvest, qnx_only_map, lock_path) -> Path` — copies existing lock to `coverage.lock.bak` (only when a lock exists), writes new baseline, returns backup path
+- `apply_lockfile(harvest, lock_path, qnx_only_map=None) -> Path` — writes the new lock, then saves the prior lock bytes to `coverage.lock.bak` (only when a valid lock existed), returns backup path
 - `undo_lockfile(lock_path)` — restores `.bak` over lock; `FileNotFoundError` when absent
 - `sha256_file(path)` — streaming SHA-256 hex digest
 
@@ -71,3 +71,11 @@ All five fixed test-first; the new tests were confirmed failing against the prev
 5. **Scratch staging** — `_staging_dir` finds the repo root (nearest ancestor with `.git`) and stages under `.scratch/` when it is on the same `st_dev`; otherwise falls back to the target's parent. `_atomic_write` also retries beside the target on `EXDEV` (as a safety net for `st_dev` checks that miss bind/overlay mounts). Tests: `test_staging_dir_for_repo_root_lockfile_uses_repo_scratch`, `test_save_in_repo_root_leaves_no_temp_file_in_root`, `test_atomic_write_retries_beside_target_on_exdev`.
 
 **Verification:** `make check-fast` -> `....................................  [100%]` (36 passed), `compileall` clean. `make check-full` also clean (no integration tests yet).
+
+## Review Round 3 — CHANGES_REQUESTED Fixes (Sol 6.2)
+
+1. **Single lock read** — `apply_lockfile` reads `lock_path` bytes once and parses them with the new private `_parse_lockfile_bytes(raw)`; `load_lockfile` delegates to it. `OSError` is no longer swallowed as corrupt JSON — filesystem read errors propagate. Tests: `test_apply_reads_existing_lock_once`, `test_apply_propagates_lock_read_error`.
+2. **Backup after lock replacement** — `existing_bytes` is staged in memory; the new `coverage.lock` is atomically replaced first, then `coverage.lock.bak` is written from that snapshot. A failed lock write leaves the prior `.bak` untouched; the old rollback path is gone. Tests: `test_apply_replaces_lock_before_backup`, `test_apply_failed_backup_write_keeps_previous_backup`.
+3. **`.scratch/`-only staging** — `_staging_dir` always returns a `.scratch/` directory (repo root when found, else the target's parent), and `_atomic_write` no longer retries beside the target. On `EXDEV` `_write_staged` unlinks the temp and the `OSError` propagates. Test: `test_atomic_write_never_stages_beside_target_on_exdev` (replaces the old retry test).
+
+**Verification (round 3):** `make check-fast` -> 39 passed, `compileall` clean.

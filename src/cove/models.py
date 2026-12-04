@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import errno
 import hashlib
 import json
 import os
@@ -99,31 +98,22 @@ def sha256_file(path: Path) -> str:
 
 
 def _staging_dir(path: Path) -> Path:
-    """Stage temp files under the repo's ``.scratch/`` when it shares ``path``'s filesystem."""
+    """Temp files always stage under a ``.scratch/`` directory, never beside ``path``."""
     parent = path.parent
     for candidate in (parent, *parent.parents):
         if (candidate / ".git").exists():
-            scratch = candidate / ".scratch"
-            try:
-                scratch.mkdir(parents=True, exist_ok=True)
-                same_fs = os.stat(scratch).st_dev == os.stat(parent).st_dev
-            except OSError:
-                same_fs = False
-            return scratch if same_fs else parent
-    return parent
+            parent = candidate
+            break
+    scratch = parent / ".scratch"
+    scratch.mkdir(parents=True, exist_ok=True)
+    return scratch
 
 
 def _atomic_write(path: Path, data: str | bytes) -> None:
     """Write via a temp file so an interrupted write never truncates ``path``."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    staging = _staging_dir(path)
-    try:
-        _write_staged(path, staging, data)
-    except OSError as exc:
-        # shortcut: st_dev pre-check misses bind/overlay mounts, retry beside target on EXDEV
-        if exc.errno != errno.EXDEV or staging == path.parent:
-            raise
-        _write_staged(path, path.parent, data)
+    # shortcut: a different filesystem for .scratch raises EXDEV and propagates; merge them if hit
+    _write_staged(path, _staging_dir(path), data)
 
 
 def _write_staged(path: Path, directory: Path, data: str | bytes) -> None:
@@ -163,7 +153,11 @@ def _is_int(value: object) -> bool:
 
 
 def load_lockfile(path: Path) -> Lockfile:
-    payload = json.loads(path.read_text(encoding="utf-8"))
+    return _parse_lockfile_bytes(path.read_bytes())
+
+
+def _parse_lockfile_bytes(raw: bytes) -> Lockfile:
+    payload = json.loads(raw.decode("utf-8"))
     _require(isinstance(payload, dict), "lockfile must be a JSON object")
     _require("schema_version" in payload, "lockfile missing required field 'schema_version'")
     version = payload["schema_version"]
@@ -242,18 +236,15 @@ def apply_lockfile(
     ``qnx_only_map=None`` preserves the existing lock's ``qnx_only_lines``.
     """
     backup = lock_path.with_name(lock_path.name + BACKUP_SUFFIX)
-    previous_backup = backup.read_bytes() if backup.exists() else None
     existing_bytes = lock_path.read_bytes() if lock_path.exists() else None
     existing = None
     if existing_bytes is not None:
         try:
-            existing = load_lockfile(lock_path)
+            existing = _parse_lockfile_bytes(existing_bytes)
         except UnsupportedSchemaVersion:
             raise  # never overwrite a lock a newer build owns
-        except (OSError, ValueError):
+        except ValueError:
             existing = None  # corrupt lock: keep the previous good .bak
-        if existing is not None:
-            _atomic_write(backup, existing_bytes)
     if qnx_only_map is None:
         qnx_only_map = (
             {file: set(entry.qnx_only_lines) for file, entry in existing.files.items()}
@@ -271,17 +262,11 @@ def apply_lockfile(
             for file, lines in harvest.lines.items()
         },
     )
-    try:
-        save_lockfile(lock, lock_path)
-    except BaseException:
-        try:
-            if previous_backup is None:
-                backup.unlink(missing_ok=True)
-            else:
-                _atomic_write(backup, previous_backup)
-        except OSError:
-            pass  # the original failure is the one worth reporting
-        raise
+    save_lockfile(lock, lock_path)
+    if existing is not None:
+        # Only touch the backup once the new lock is in place; a failed write above
+        # must leave any prior .bak untouched.
+        _atomic_write(backup, existing_bytes)
     return backup
 
 

@@ -298,14 +298,70 @@ def test_models_are_frozen():
         lock.schema_version = 2
 
 
-def test_apply_rolls_back_backup_when_second_replace_fails(tmp_path, monkeypatch):
+def test_apply_reads_existing_lock_once(tmp_path, monkeypatch):
+    path = tmp_path / "coverage.lock"
+    _write(path, b'{"schema_version": 1, "fixture_sha256": "old", "files": {}}')
+    real_read_bytes = Path.read_bytes
+    reads = 0
+
+    def counting_read_bytes(self):
+        nonlocal reads
+        if self == path:
+            reads += 1
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", counting_read_bytes)
+
+    apply_lockfile(Harvest(mode="pc", fixture_sha256="a" * 64, lines={"a.c": {1: 1}}), path)
+
+    assert reads == 1
+
+
+def test_apply_propagates_lock_read_error(tmp_path, monkeypatch):
+    path = tmp_path / "coverage.lock"
+    backup = path.with_name("coverage.lock.bak")
+    _write(path, b'{"schema_version": 1, "fixture_sha256": "old", "files": {}}')
+    _write(backup, b'{"schema_version": 1, "fixture_sha256": "bak", "files": {}}')
+    backup_before = backup.read_bytes()
+    real_read_bytes = Path.read_bytes
+
+    def failing_read_bytes(self):
+        if self == path:
+            raise OSError(errno.EIO, "I/O error")
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", failing_read_bytes)
+
+    with pytest.raises(OSError, match="I/O error"):
+        apply_lockfile(Harvest(mode="pc", fixture_sha256="a" * 64, lines={"a.c": {1: 1}}), path)
+
+    assert backup.read_bytes() == backup_before
+
+
+def test_apply_replaces_lock_before_backup(tmp_path, monkeypatch):
+    path = tmp_path / "coverage.lock"
+    backup = path.with_name("coverage.lock.bak")
+    _write(path, b'{"schema_version": 1, "fixture_sha256": "old", "files": {}}')
+    real_replace = os.replace
+    order = []
+
+    def recording_replace(src, dst, *args, **kwargs):
+        order.append("lock" if Path(dst) == path else "bak")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr("cove.models.os.replace", recording_replace)
+
+    apply_lockfile(Harvest(mode="pc", fixture_sha256="a" * 64, lines={"a.c": {1: 1}}), path)
+
+    assert order == ["lock", "bak"]
+
+
+def test_apply_failed_backup_write_keeps_previous_backup(tmp_path, monkeypatch):
     path = tmp_path / "coverage.lock"
     backup = path.with_name("coverage.lock.bak")
     previous_bak = b'{"schema_version": 1, "fixture_sha256": "first", "files": {}}'
-    lock_before = b'{"schema_version": 1, "fixture_sha256": "second", "files": {}}'
-    _write(path, lock_before)
+    _write(path, b'{"schema_version": 1, "fixture_sha256": "second", "files": {}}')
     _write(backup, previous_bak)
-
     real_replace = os.replace
     calls = 0
 
@@ -322,7 +378,8 @@ def test_apply_rolls_back_backup_when_second_replace_fails(tmp_path, monkeypatch
         apply_lockfile(Harvest(mode="pc", fixture_sha256="a" * 64, lines={"a.c": {1: 1}}), path)
 
     assert backup.read_bytes() == previous_bak
-    assert path.read_bytes() == lock_before
+    assert load_lockfile(path).fixture_sha256 == "a" * 64
+    assert list(tmp_path.glob(".*.tmp")) == []
 
 
 def test_undo_failure_does_not_truncate_lockfile(tmp_path, monkeypatch):
@@ -416,24 +473,22 @@ def test_save_in_repo_root_leaves_no_temp_file_in_root(tmp_path):
     assert list((repo / ".scratch").glob(".*.tmp")) == []
 
 
-def test_atomic_write_retries_beside_target_on_exdev(tmp_path, monkeypatch):
+def test_atomic_write_never_stages_beside_target_on_exdev(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
     path = repo / "coverage.lock"
-    real_replace = os.replace
     attempts = []
-    repo_scratch = str(repo / ".scratch")
 
     def cross_device(src, dst, *args, **kwargs):
         attempts.append(str(src))
-        if str(src).startswith(repo_scratch):
-            raise OSError(errno.EXDEV, "cross-device link")
-        return real_replace(src, dst, *args, **kwargs)
+        raise OSError(errno.EXDEV, "cross-device link")
 
     monkeypatch.setattr("cove.models.os.replace", cross_device)
 
-    save_lockfile(_lock(), path)
+    with pytest.raises(OSError, match="cross-device link"):
+        save_lockfile(_lock(), path)
 
-    assert len(attempts) == 2
-    assert load_lockfile(path) == _lock()
+    assert attempts and all(Path(src).parent == repo / ".scratch" for src in attempts)
     assert list(repo.glob(".*.tmp")) == []
+    assert not path.exists()
+    assert list((repo / ".scratch").glob(".*.tmp")) == []
