@@ -468,6 +468,22 @@ def test_staging_dir_for_repo_root_lockfile_uses_repo_scratch(tmp_path):
     assert staging.is_dir()
 
 
+def test_staging_dir_for_a_symlinked_output_uses_the_link_owning_checkout(tmp_path):
+    target_repo = tmp_path / "checkout-a"
+    link_repo = tmp_path / "checkout-b"
+    for repo in (target_repo, link_repo):
+        (repo / ".git").mkdir(parents=True)
+    (target_repo / "coverage.lock").write_text("{}", encoding="utf-8")
+    link = link_repo / "coverage.lock"
+    link.symlink_to(target_repo / "coverage.lock")
+
+    # os.replace lands on the link itself, so stage in B: .scratch in A would EXDEV.
+    assert _staging_dir(link) == link_repo / ".scratch"
+
+    # A live boot input follows the target instead, so an escaping link fails closed.
+    assert _staging_dir(link, require_repo=True) == target_repo / ".scratch"
+
+
 def test_staging_dir_finds_the_checkout_from_a_subdirectory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -585,7 +601,7 @@ def test_staging_dir_under_the_host_temp_dir_is_still_the_checkouts_own_scratch(
 def test_staging_dir_with_require_repo_refuses_an_external_input(tmp_path, monkeypatch):
     # pytest's basetemp lives inside this checkout, so simulate a path with no
     # checkout above it (the real /opt or /tmp case).
-    monkeypatch.setattr("cove.models._repo_root", lambda path: None)
+    monkeypatch.setattr("cove.models._repo_root", lambda path, **kwargs: None)
     outside = tmp_path / "external" / "cove.ifs"
     outside.parent.mkdir()
     outside.write_bytes(b"ifs")

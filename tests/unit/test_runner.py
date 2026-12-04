@@ -362,6 +362,42 @@ def test_selector_registration_failure_still_reaps_the_child(
     assert seen["proc"].stdout is not None and seen["proc"].stdout.closed
 
 
+def test_teardown_selector_failure_still_closes_the_serial_pipe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    # A complete frame, so the harvest succeeds and its teardown drain runs.
+    qemu = _write_serial(tmp_path, _frame(b"teardown-emfile"))
+
+    real_selector = runner.selectors.DefaultSelector
+    calls = {"count": 0}
+
+    def factory(*args: object, **kwargs: object) -> object:
+        calls["count"] += 1
+        if calls["count"] > 1:  # acquisition succeeded; teardown cannot build one
+            raise OSError(errno.EMFILE, "Too many open files")
+        return real_selector(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(runner.selectors, "DefaultSelector", factory)
+
+    seen: dict[str, subprocess.Popen[bytes]] = {}
+    real_popen = subprocess.Popen
+
+    def spy(*args: object, **kwargs: object) -> subprocess.Popen[bytes]:
+        seen["proc"] = real_popen(*args, **kwargs)  # type: ignore[arg-type]
+        return seen["proc"]
+
+    monkeypatch.setattr(runner.subprocess, "Popen", spy)
+
+    with pytest.raises(OSError) as excinfo:
+        run_qemu_harvest(ifs, qemu=qemu, timeout=5)
+
+    assert excinfo.value.errno == errno.EMFILE
+    assert seen["proc"].poll() is not None
+    assert seen["proc"].stdout is not None and seen["proc"].stdout.closed
+
+
 def test_tcp_listener_is_closed_when_the_spawn_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

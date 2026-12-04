@@ -97,7 +97,7 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _repo_root(path: Path) -> Path | None:
+def _repo_root(path: Path, *, follow_target: bool = True) -> Path | None:
     """The checkout root owning ``path``: nearest ancestor with a ``.git``.
 
     ``path`` is resolved first so a caller-relative ``--ifs
@@ -105,8 +105,11 @@ def _repo_root(path: Path) -> Path | None:
     idea of ``.``; invoking from ``build/`` then still finds the checkout above.
     Resolution also collapses ``..``, so a relative path escaping the checkout
     cannot match its ``.git`` through an unnormalized parent.
+
+    ``follow_target=False`` resolves only the parent: an output symlink stages in
+    the checkout holding the link (where ``os.replace`` lands), not its target's.
     """
-    parent = path.resolve().parent
+    parent = path.resolve().parent if follow_target else path.parent.resolve()
     for candidate in (parent, *parent.parents):
         if (candidate / ".git").exists():
             return candidate
@@ -148,14 +151,14 @@ def _staging_dir(path: Path, *, require_repo: bool = False) -> Path:
     ``require_repo`` is for live boots and host tools: a stray ``--ifs`` outside
     any checkout must fail closed rather than grow a ``.scratch`` beside itself.
     """
-    root = _repo_root(path)
+    root = _repo_root(path, follow_target=require_repo)
     if root is None:
         if require_repo:
             raise ValueError(
                 f"cannot stage {path}: no git checkout above it, refusing to "
                 "write temp files beside an external path"
             )
-        root = path.parent
+        root = path.parent.resolve()
     return _scratch_dir(root)
 
 

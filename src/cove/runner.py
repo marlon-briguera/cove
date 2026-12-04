@@ -286,9 +286,9 @@ def _drain(
     chunks: list[bytes] = []
     total = 0
     deadline = time.monotonic() + budget
-    # selectors scales past FD_SETSIZE: select() raises ValueError on fd >= 1024.
-    selector = selectors.DefaultSelector()
+    selector: selectors.BaseSelector | None = None
     try:
+        selector = selectors.DefaultSelector()
         selector.register(fd, selectors.EVENT_READ)
         while total < limit:
             remaining = max(deadline - time.monotonic(), 0.0)
@@ -306,8 +306,13 @@ def _drain(
             chunks.append(chunk)
             total += len(chunk)
     finally:
-        selector.close()
-        proc.stdout.close()
+        # The pipe must close even when the selector itself could not be built
+        # (EMFILE and friends): a leaked fd outlives the reaped child.
+        try:
+            if selector is not None:
+                selector.close()
+        finally:
+            proc.stdout.close()
     return b"".join(chunks)
 
 
