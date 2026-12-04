@@ -1,6 +1,6 @@
 # T-007: Live QNX 8.0 QEMU Integration & OMTM Verification
 
-- **Status:** `review-ready`
+- **Status:** `done`
 - **Category:** `enhancement`
 - **Type:** `task`
 - **Blocked by:** T-004, T-006

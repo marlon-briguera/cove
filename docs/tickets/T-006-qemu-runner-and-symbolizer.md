@@ -1,10 +1,10 @@
 # T-006: Host QEMU Runner & Symbolizer
 
-- **Status:** `blocked`
+- **Status:** `done`
 - **Category:** `enhancement`
 - **Type:** `task`
 - **Blocked by:** T-002, T-005
-- **Assigned Worker:** TBD
+- **Assigned Worker:** DeepSeek V4.1 Flash 1017
 - **Worktree / Branch:** `.worktrees/wt-t006-runner-symbolizer` / `wt/t006-runner-symbolizer`
 
 ## Agent Brief
