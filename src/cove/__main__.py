@@ -267,7 +267,9 @@ def _print_runner_error(error: RunnerError, args: argparse.Namespace) -> None:
     print(f"cove: error: {error.code}: {error.message}", file=sys.stderr)
     for line in error.tail_lines:
         print(f"  | {line}", file=sys.stderr)
-    if error.code == "ERR_QEMU_TIMEOUT":
+    if error.code == "ERR_QEMU_TIMEOUT" or error.timed_out:
+        # A deadline expiry's whole diagnostic is the echoed serial, so --debug-serial
+        # is forced on, whatever transport named the code (TCP says ERR_TCP_TRANSPORT).
         print("  retry with serial echoed:", file=sys.stderr)
         print(f"    {_retry_command(args, debug_serial=True)}", file=sys.stderr)
         print(

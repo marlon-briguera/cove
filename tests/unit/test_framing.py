@@ -170,6 +170,23 @@ def test_end_marker_before_frame_is_frame_corrupt() -> None:
     assert excinfo.value.code == "ERR_FRAME_CORRUPT"
 
 
+def test_crlf_line_endings_are_accepted() -> None:
+    raw = _frame(b"crlf-payload").replace("\n", "\r\n")
+
+    assert extract_frame(raw).payload == b"crlf-payload"
+
+
+def test_a_lone_cr_is_payload_not_a_line_break() -> None:
+    # Splitting on a lone \r would manufacture a whole end-marker line out of a
+    # marker that is still being written on. Only \n ends a serial line.
+    raw = _frame(b"payload").replace("@@COVE_END@@\n", "@@COVE_END@@\rmore\n")
+
+    with pytest.raises(FrameError) as excinfo:
+        extract_frame(raw)
+
+    assert excinfo.value.code == "ERR_FRAME_CORRUPT"
+
+
 def test_ignores_unrelated_wire_fields_in_interleaved_log() -> None:
     payload = b"interleaved"
     raw = (

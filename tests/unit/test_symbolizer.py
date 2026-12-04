@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 from typing import Callable
@@ -252,6 +253,58 @@ def test_staging_never_probes_the_host_temp_dir(
     assert symbolize_frame(
         _frame(mode="pc"), mode="pc", elf=elf, source_root=target, addr2line=pc_stub
     ).lines
+
+
+def test_pc_harvest_keeps_a_caller_relative_executable_path(tmp_path: Path) -> None:
+    target = _repo(tmp_path)
+    source = target / "fixtures" / "hal.c"
+    elf = tmp_path / "hal.elf"
+    elf.write_bytes(b"\x7fELF")
+    # The host tool runs with cwd=.scratch/, so a caller-relative executable in
+    # a sibling dir would vanish unless it is resolved against the caller's cwd.
+    tool_dir = tmp_path / "bin"
+    tool_dir.mkdir()
+    addr2line = _tool(
+        tool_dir,
+        "fake-addr2line",
+        f"printf 'hal_post\\n{source}:3\\n'\n"
+        f"printf 'hal_recover\\n{source}:9\\n'\n",
+    )
+    relative = os.path.relpath(addr2line, Path.cwd())
+
+    harvest = symbolize_frame(
+        _frame(mode="pc"), mode="pc", elf=elf, source_root=target, addr2line=relative
+    )
+
+    assert harvest.lines == {"fixtures/hal.c": {3: 1, 9: 1}}
+
+
+def test_pc_harvest_keeps_a_bare_command_looking_up_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = _repo(tmp_path)
+    source = target / "fixtures" / "hal.c"
+    elf = tmp_path / "hal.elf"
+    elf.write_bytes(b"\x7fELF")
+    tool_dir = tmp_path / "tools"
+    tool_dir.mkdir()
+    _tool(
+        tool_dir,
+        "ntox86_64-addr2line",
+        f"printf 'hal_post\\n{source}:3\\n'\n"
+        f"printf 'hal_recover\\n{source}:9\\n'\n",
+    )
+    monkeypatch.setenv("PATH", f"{tool_dir}{os.pathsep}{os.environ['PATH']}")
+
+    harvest = symbolize_frame(
+        _frame(mode="pc"),
+        mode="pc",
+        elf=elf,
+        source_root=target,
+        addr2line="ntox86_64-addr2line",
+    )
+
+    assert harvest.lines == {"fixtures/hal.c": {3: 1, 9: 1}}
 
 
 def test_staging_rejects_a_scratch_dir_outside_the_repo(tmp_path: Path) -> None:

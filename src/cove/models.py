@@ -106,19 +106,33 @@ def _repo_root(path: Path) -> Path | None:
     return None
 
 
-def _checked_scratch(root: Path) -> Path:
-    """``root/.scratch``, refusing a symlink or a checkout under the host temp dir."""
-    scratch = root / ".scratch"
-    # A symlinked .scratch (or a checkout under the host temp dir) would move
-    # temp files outside the repo, so refuse it before creating anything.
-    resolved = scratch.resolve()
-    if not resolved.is_relative_to(root.resolve()):
-        raise ValueError(f"staging dir {scratch} resolves outside {root}")
-    tmp = Path(tempfile.gettempdir()).resolve()
-    if resolved == tmp or resolved.is_relative_to(tmp):
-        raise ValueError(f"refusing to stage in the host temp dir: {scratch}")
-    scratch.mkdir(parents=True, exist_ok=True)
-    return scratch
+def _scratch_dir(checkout: Path, scratch: Path | None = None) -> Path:
+    """The checkout's validated ``.scratch/``, or a validated dir strictly inside it.
+
+    The one shared rule for every stager (models, runner, symbolizer): the
+    ``.scratch`` root may not be a symlink and must resolve to itself, an override
+    may not be a symlink and must resolve strictly inside the root. The checkout is
+    checked as given: no external probe, so the host temp dir is never consulted.
+    """
+    checkout = checkout.resolve()
+    root = checkout / ".scratch"
+    if root.is_symlink():
+        raise ValueError(f"staging dir {root} is a symlink outside {checkout}")
+    root.mkdir(parents=True, exist_ok=True)
+    if root.resolve() != root:
+        raise ValueError(f"staging dir {root} resolves outside {checkout}")
+    if scratch is None:
+        return root
+    candidate = Path(scratch)
+    if candidate.is_symlink():
+        raise ValueError(f"scratch dir {candidate} is a symlink outside {root}")
+    resolved = candidate.resolve()
+    if resolved == root or not resolved.is_relative_to(root):
+        raise ValueError(
+            f"scratch dir {candidate} is outside the checkout's .scratch/ ({root})"
+        )
+    resolved.mkdir(parents=True, exist_ok=True)
+    return resolved
 
 
 def _staging_dir(path: Path, *, require_repo: bool = False) -> Path:
@@ -135,7 +149,7 @@ def _staging_dir(path: Path, *, require_repo: bool = False) -> Path:
                 "write temp files beside an external path"
             )
         root = path.parent
-    return _checked_scratch(root)
+    return _scratch_dir(root)
 
 
 def _atomic_write(path: Path, data: str | bytes) -> None:

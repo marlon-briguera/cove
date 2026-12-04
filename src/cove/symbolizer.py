@@ -19,7 +19,7 @@ import tempfile
 from pathlib import Path
 
 from cove.framing import FramePayload
-from cove.models import Harvest, _repo_root, sha256_file
+from cove.models import Harvest, _repo_root, _scratch_dir, sha256_file
 from cove.runner import RunnerError
 
 QNX_SDP = Path("/home/pancho/qnx800")
@@ -47,9 +47,15 @@ def find_tool(name: str, *, sdp: Path = QNX_SDP) -> str | None:
     return None
 
 
-def _tool(name: str, override: str | None) -> str:
+def _tool(name: str, override: str | Path | None) -> str:
     if override is not None:
-        return override
+        # A host tool runs with cwd=.scratch/, so a caller-relative path such as
+        # ``./fake-addr2line`` or ``bin/tool`` must be resolved against the
+        # caller's cwd here. A bare name keeps PATH lookup semantics.
+        text = os.fspath(override)
+        if os.sep in text and not Path(text).is_absolute():
+            return str(Path(text).resolve())
+        return text
     found = find_tool(name)
     if found is None:
         raise ValueError(
@@ -98,14 +104,8 @@ def _gcno_comp_dir(gcno: Path) -> Path | None:
     return None
 
 
-def _scratch_dir(target: Path, scratch: Path | None = None) -> Path:
-    """The checkout's validated ``.scratch/``, or a validated dir strictly inside it.
-
-    Live staging must never leave the checkout: a symlinked ``.scratch`` or an
-    override such as ``checkout/build`` would move temp files out of it. This
-    deliberately does not probe the host temp dir: no external write is needed
-    to know the checkout's own scratch is the right place.
-    """
+def _checked_scratch(target: Path, scratch: Path | None = None) -> Path:
+    """Resolve the checkout owning ``target`` and delegate to the shared validator."""
     # ``target`` is normally the checkout root itself; only fall back to an
     # ancestor search when it is a nested path inside the checkout.
     checkout = target if (target / ".git").exists() else _repo_root(target)
@@ -114,25 +114,7 @@ def _scratch_dir(target: Path, scratch: Path | None = None) -> Path:
             f"cannot stage {target}: no git checkout above it, refusing to "
             "write temp files beside an external path"
         )
-    checkout = checkout.resolve()
-    root = checkout / ".scratch"
-    if root.is_symlink():
-        raise ValueError(f"staging dir {root} is a symlink outside {checkout}")
-    root.mkdir(parents=True, exist_ok=True)
-    if root.resolve() != root:  # pragma: no cover - a parent symlink raced in
-        raise ValueError(f"staging dir {root} resolves outside {checkout}")
-    if scratch is None:
-        return root
-    candidate = Path(scratch)
-    if candidate.is_symlink():
-        raise ValueError(f"scratch dir {candidate} is a symlink outside {root}")
-    resolved = candidate.resolve()
-    if resolved == root or not resolved.is_relative_to(root):
-        raise ValueError(
-            f"scratch dir {candidate} is outside the checkout's .scratch/ ({root})"
-        )
-    resolved.mkdir(parents=True, exist_ok=True)
-    return resolved
+    return _scratch_dir(checkout, scratch)
 
 
 def _repo_relative(
@@ -417,7 +399,7 @@ def symbolize_frame(
             raise ValueError(f"gcno notes not found: {notes}")
         # Stage inside the checkout's validated .scratch/, never next to an
         # external path and never in the host temp dir.
-        base = _scratch_dir(root, scratch)
+        base = _checked_scratch(root, scratch)
         stage = Path(tempfile.mkdtemp(prefix="gcov-", dir=base))
         try:
             return _gcov_harvest(frame, notes, root, _tool("ntox86_64-gcov", gcov), stage)
@@ -435,7 +417,7 @@ def symbolize_frame(
             binary.resolve(),
             root,
             _tool("ntox86_64-addr2line", addr2line),
-            _scratch_dir(root, scratch),
+            _checked_scratch(root, scratch),
         )
 
     raise ValueError(f"unsupported mode {mode!r}; expected 'gcov' or 'pc'")

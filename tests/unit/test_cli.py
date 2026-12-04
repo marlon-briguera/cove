@@ -834,6 +834,80 @@ def test_timeout_retry_forces_debug_serial_even_when_not_requested(
     assert "--debug-serial" in shlex.split(retry)
 
 
+def test_tcp_timeout_prints_the_same_forced_debug_serial_diagnostics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from cove.runner import RunnerError
+
+    ifs = _ifs(tmp_path)
+    html = tmp_path / "report.html"
+
+    def tcp_timeout(*args: object, **kwargs: object) -> object:
+        raise RunnerError(
+            "ERR_TCP_TRANSPORT",
+            "tcp harvest on 127.0.0.1:5005 received no frame within 4s",
+            ("boot-line-1",),
+            timed_out=True,
+        )
+
+    monkeypatch.setattr("cove.__main__.run_qemu_harvest", tcp_timeout)
+
+    code = main(
+        [
+            "plan", "--ifs", str(ifs), "--lock", str(LOCK), "--html", str(html),
+            "--transport", "tcp", "--timeout", "4",
+        ]
+    )
+
+    assert code == 2
+    captured = capsys.readouterr()
+    # The transport code stays truthful...
+    assert "ERR_TCP_TRANSPORT" in captured.err
+    # ...while the retry is the serial-timeout retry: --debug-serial forced on.
+    retry = next(
+        line.strip() for line in captured.err.splitlines() if line.strip().startswith("python3 -m cove")
+    )
+    assert shlex.split(retry) == [
+        "python3", "-m", "cove", "plan", f"--ifs={ifs}", f"--lock={LOCK}",
+        f"--html={html}", "--transport=tcp", "--timeout=4", "--debug-serial",
+    ]
+    demo = next(
+        line.strip()
+        for line in captured.err.splitlines()
+        if line.strip().startswith("python3 -m cove plan --demo")
+    )
+    assert f"--lock={LOCK}" in shlex.split(demo)
+    assert not html.exists()
+
+
+def test_serial_timeout_prints_the_same_forced_debug_serial_diagnostics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from cove.runner import RunnerError
+
+    ifs = _ifs(tmp_path)
+
+    def serial_timeout(*args: object, **kwargs: object) -> object:
+        raise RunnerError("ERR_QEMU_TIMEOUT", "no frame within 4s", ("line",), timed_out=True)
+
+    monkeypatch.setattr("cove.__main__.run_qemu_harvest", serial_timeout)
+
+    code = main(
+        [
+            "plan", "--ifs", str(ifs), "--lock", str(LOCK),
+            "--html", str(tmp_path / "r.html"), "--timeout", "4",
+        ]
+    )
+
+    assert code == 2
+    err = capsys.readouterr().err
+    retry = next(
+        line.strip() for line in err.splitlines() if line.strip().startswith("python3 -m cove")
+    )
+    assert "--debug-serial" in shlex.split(retry)
+    assert "--timeout=4" in shlex.split(retry)
+
+
 def _commands(text: str, element_id: str) -> str:
     match = re.search(rf'<code id="{element_id}" class="cmd">(.*?)</code>', text)
     assert match is not None, f"missing {element_id}"

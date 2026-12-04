@@ -7,6 +7,7 @@ Nothing here ever touches Docker, KVM/libvirt or the host ``/tmp``.
 
 from __future__ import annotations
 
+import codecs
 import os
 import select
 import selectors
@@ -17,7 +18,7 @@ import sys
 import time
 from pathlib import Path
 
-from cove.framing import FrameError, FramePayload, extract_frame
+from cove.framing import FrameError, FramePayload, extract_frame, split_lines
 from cove.models import _staging_dir
 
 ERR_QEMU_TIMEOUT = "ERR_QEMU_TIMEOUT"
@@ -39,16 +40,24 @@ class RunnerError(Exception):
     """A live harvest that cannot be trusted; ``tail_lines`` holds the serial tail."""
 
     def __init__(
-        self, code: str, message: str, tail_lines: tuple[str, ...] = ()
+        self,
+        code: str,
+        message: str,
+        tail_lines: tuple[str, ...] = (),
+        *,
+        timed_out: bool = False,
     ) -> None:
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
         self.tail_lines = tuple(tail_lines)
+        # A deadline expiry is also a ``--debug-serial`` diagnostic request, even
+        # when the transport names a different code (TCP).
+        self.timed_out = timed_out
 
 
 def _tail(text: str) -> tuple[str, ...]:
-    return tuple(text.splitlines()[-TAIL_LINES:])
+    return tuple(split_lines(text)[-TAIL_LINES:])
 
 
 def _qemu_path(qemu: str | None, search_path: str | None) -> str:
@@ -123,9 +132,14 @@ def _terminate(proc: subprocess.Popen[bytes], deadline: float) -> None:
         pass  # nothing more can be done; never mask the harvest's own error
 
 
-def _echo(chunk: bytes, enabled: bool) -> None:
-    if enabled:
-        print(chunk.decode("utf-8", "replace"), end="", file=sys.stderr)
+def _echo(chunk: bytes, enabled: bool, decoder: codecs.IncrementalDecoder) -> None:
+    """Echo raw bytes, one incremental UTF-8 decoder for the whole run.
+
+    A multi-byte character split across reads (or across teardown) is buffered by
+    the decoder instead of becoming U+FFFD.
+    """
+    if enabled and chunk:
+        print(decoder.decode(chunk), end="", file=sys.stderr)
 
 
 def _end_line(seen: bytes, *, eof: bool = False) -> bool:
@@ -133,22 +147,14 @@ def _end_line(seen: bytes, *, eof: bool = False) -> bool:
 
     While the stream is open the marker is not an end until its newline arrives:
     the writer may still append ``" suffix\\n"`` to the same line. Only at EOF is
-    an unterminated final marker accepted, since no byte can follow it.
+    an unterminated final marker accepted, since no byte can follow it. Lines use
+    exactly ``framing.split_lines``' rule: split on ``\n``, then drop one optional
+    trailing ``\r``; a lone ``\r`` never ends a line.
     """
-    start = 0
-    while (index := seen.find(_END, start)) != -1:
-        before_ok = index == 0 or seen[index - 1 : index] == b"\n"
-        after = index + len(_END)
-        tail = seen[after:]
-        after_ok = (
-            seen[after : after + 1] == b"\n"
-            or seen[after : after + 2] == b"\r\n"
-            or (eof and tail in (b"", b"\r"))
-        )
-        if before_ok and after_ok:
-            return True
-        start = index + 1
-    return False
+    whole = seen.split(b"\n")
+    if not eof:
+        whole = whole[:-1]  # the final element is an unterminated line
+    return any(line.removesuffix(b"\r") == _END for line in whole)
 
 
 class _SerialReader:
@@ -167,18 +173,25 @@ class _SerialReader:
         return self.raw.decode("utf-8", "replace")
 
 
+def _decoder() -> codecs.IncrementalDecoder:
+    return codecs.getincrementaldecoder("utf-8")("replace")
+
+
 def _serial_harvest(
     qemu: str, ifs: Path, scratch: Path, timeout: float, debug_serial: bool
 ) -> FramePayload:
     deadline = time.monotonic() + timeout
+    decoder = _decoder()
+    received = b""
+    eof_reached = False
     proc = _spawn(_argv(qemu, ifs), scratch)
-    assert proc.stdout is not None
-    # Popen succeeded: the child must be reaped on every exit path from here.
+    # Cleanup is live from the instant the child exists.
     try:
+        assert proc.stdout is not None
+        reader = _SerialReader(proc.stdout.fileno())
         selector = selectors.DefaultSelector()
         try:
             selector.register(proc.stdout, selectors.EVENT_READ)
-            reader = _SerialReader(proc.stdout.fileno())
             while not _end_line(reader.raw):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -186,34 +199,57 @@ def _serial_harvest(
                 if not selector.select(remaining):
                     continue  # bounded wait expired; the deadline check owns it
                 chunk = reader.read()
-                _echo(chunk, debug_serial)
+                _echo(chunk, debug_serial, decoder)
                 if not chunk:
+                    eof_reached = True
                     break  # guest closed the wire; parse whatever arrived
         finally:
             selector.close()
-        # Decide expiry before shutdown: a slow SIGTERM grace must not turn an
-        # early EOF into a timeout it never was.
-        expired = time.monotonic() >= deadline
+        # Actual EOF and deadline expiry are separate facts: a wire still open at
+        # the deadline is a slow guest, even if it already wrote a bare marker.
+        timed_out = (
+            not eof_reached
+            and time.monotonic() >= deadline
+            and not _end_line(reader.raw)
+        )
+        received = reader.raw
     finally:
-        _terminate(proc, deadline)
-        proc.stdout.close()
+        serial = _teardown_serial(proc, deadline, decoder, debug_serial, received)
 
-    text = reader.text()
+    if timed_out:
+        exited = proc.returncode
+        detail = (
+            f"qemu exited with status {exited} before a complete frame"
+            if exited not in (None, 0)
+            else f"no complete frame from {ifs.name} within {timeout:g}s"
+        )
+        raise RunnerError(ERR_QEMU_TIMEOUT, detail, _tail(serial), timed_out=True)
+
+    # Frame parsing sees strictly the bytes received before teardown; the drained
+    # bytes only complete the echo and the diagnostic tail.
+    text = received.decode("utf-8", "replace")
     try:
         return extract_frame(text)
     except FrameError as error:
-        if _end_line(reader.raw, eof=True):
-            raise RunnerError(ERR_FRAME_CORRUPT, error.message, error.tail_lines) from None
-        if expired:
-            exited = proc.returncode
-            detail = (
-                f"qemu exited with status {exited} before a complete frame"
-                if exited not in (None, 0)
-                else f"no complete frame from {ifs.name} within {timeout:g}s"
-            )
-            raise RunnerError(ERR_QEMU_TIMEOUT, detail, error.tail_lines) from None
-        # EOF before a whole frame: framing was cut short, not a slow guest.
-        raise RunnerError(ERR_FRAME_CORRUPT, error.message, error.tail_lines) from None
+        # The drain only ever enriches the diagnostic tail, never the frame. A
+        # marker that is whole at EOF makes the fault framing, not a slow guest,
+        # but a bare marker while the stream stayed open was already a timeout.
+        raise RunnerError(ERR_FRAME_CORRUPT, error.message, _tail(serial)) from None
+
+
+def _teardown_serial(
+    proc: subprocess.Popen[bytes],
+    deadline: float,
+    decoder: codecs.IncrementalDecoder,
+    debug_serial: bool,
+    received: bytes,
+) -> str:
+    """Reap the child, then decode ``received`` plus its buffered teardown bytes."""
+    _terminate(proc, deadline)
+    drained = _drain(proc, debug_serial=debug_serial, decoder=decoder)
+    if debug_serial:
+        print(decoder.decode(b"", final=True), end="", file=sys.stderr)
+    return (received + drained).decode("utf-8", "replace")
 
 
 def _drain(
@@ -221,13 +257,17 @@ def _drain(
     limit: int = 65536,
     budget: float = 0.0,
     debug_serial: bool = False,
-) -> str:
+    decoder: codecs.IncrementalDecoder | None = None,
+) -> bytes:
     """Read only what serial QEMU already buffered after it was reaped.
 
     A bare ``read()`` would hang if a grandchild still holds the pipe, so this is
     non-blocking: with the default zero budget it drains buffered bytes and stops.
     """
-    assert proc.stdout is not None
+    if decoder is None:
+        decoder = _decoder()
+    if proc.stdout is None:  # pragma: no cover - Popen always pipes stdout here
+        return b""
     fd = proc.stdout.fileno()
     os.set_blocking(fd, False)
     chunks: list[bytes] = []
@@ -247,16 +287,20 @@ def _drain(
                 break
             if not chunk:
                 break  # EOF: the last writer closed
-            _echo(chunk, debug_serial)
+            _echo(chunk, debug_serial, decoder)
             chunks.append(chunk)
             total += len(chunk)
     finally:
         proc.stdout.close()
-    return b"".join(chunks).decode("utf-8", "replace")
+    return b"".join(chunks)
 
 
 def _accept_frame(
-    listener: socket.socket, reader: _SerialReader, deadline: float, debug_serial: bool
+    listener: socket.socket,
+    reader: _SerialReader,
+    deadline: float,
+    debug_serial: bool,
+    decoder: codecs.IncrementalDecoder,
 ) -> tuple[str | None, OSError | None, str]:
     """One host-side connection carrying one frame.
 
@@ -313,7 +357,7 @@ def _accept_frame(
                 if key.data != "serial":  # pragma: no cover - no other tags exist
                     continue
                 chunk = reader.read()
-                _echo(chunk, debug_serial)
+                _echo(chunk, debug_serial, decoder)
                 if not chunk:
                     selector.unregister(reader.fd)
                     break
@@ -323,46 +367,48 @@ def _accept_frame(
             connection.close()
 
 
-def _tcp_harvest(
-    qemu: str, ifs: Path, scratch: Path, timeout: float, debug_serial: bool
-) -> FramePayload:
-    # The guest always connects to 10.0.2.2:<GUEST_TCP_PORT>; slirp maps that to
-    # the host loopback, so the host must be the process listening on that port.
+def _listen() -> socket.socket:
+    """The loopback listener the guest's slirp connection lands on."""
     try:
-        listener = socket.create_server(("127.0.0.1", GUEST_TCP_PORT))
+        return socket.create_server(("127.0.0.1", GUEST_TCP_PORT))
     except OSError as error:
         raise RunnerError(
             ERR_TCP_TRANSPORT,
             f"cannot listen on 127.0.0.1:{GUEST_TCP_PORT} for the guest TCP "
             f"harvest: {error} (no fallback to /dev/ser1)",
         ) from None
+
+
+def _tcp_harvest(
+    qemu: str, ifs: Path, scratch: Path, timeout: float, debug_serial: bool
+) -> FramePayload:
+    decoder = _decoder()
     deadline = time.monotonic() + timeout
+    # The guest always connects to 10.0.2.2:<GUEST_TCP_PORT>; slirp maps that to
+    # host loopback, so the host must own that port. Cleanup is live from the
+    # instant each resource exists, with nothing between acquisition and try.
+    listener = _listen()
     try:
+        received = b""
         proc = _spawn(_argv(qemu, ifs, net=True), scratch)
-    except BaseException:
-        listener.close()
-        raise
-    assert proc.stdout is not None
-    # Cleanup is live from the instant the child exists: a reader/selector setup
-    # failure must still close the listener, close the pipe and reap the child.
-    serial_prefix = ""
-    try:
-        reader = _SerialReader(proc.stdout.fileno())
-        frame_text, transport_error, partial = _accept_frame(
-            listener, reader, deadline, debug_serial
-        )
-        # Capture expiry before shutdown, so a slow SIGTERM grace cannot turn an
-        # early close into a bogus deadline expiry.
-        expired = time.monotonic() >= deadline
-        serial_prefix = reader.text()
+        try:
+            assert proc.stdout is not None
+            reader = _SerialReader(proc.stdout.fileno())
+            frame_text, transport_error, partial = _accept_frame(
+                listener, reader, deadline, debug_serial, decoder
+            )
+            # Capture expiry before shutdown, so a slow SIGTERM grace cannot turn
+            # an early close into a bogus deadline expiry.
+            expired = time.monotonic() >= deadline
+            received = reader.raw
+        finally:
+            serial_text = _teardown_serial(
+                proc, deadline, decoder, debug_serial, received
+            )
     finally:
         listener.close()
-        _terminate(proc, deadline)
-        # Faithful echo: the drained bytes are appended verbatim, never with a
-        # synthetic newline that would split or invent a serial line.
-        serial = serial_prefix + _drain(proc, debug_serial=debug_serial)
 
-    tail = _tail(serial)
+    tail = _tail(serial_text)
     if frame_text is None:
         if transport_error is not None:
             detail = (
@@ -388,7 +434,7 @@ def _tcp_harvest(
             else f"tcp connection on 127.0.0.1:{GUEST_TCP_PORT} carried no frame "
             "and closed (no fallback to /dev/ser1)"
         )
-        raise RunnerError(ERR_TCP_TRANSPORT, detail, tail)
+        raise RunnerError(ERR_TCP_TRANSPORT, detail, tail, timed_out=expired)
     try:
         return extract_frame(frame_text)
     except FrameError as error:

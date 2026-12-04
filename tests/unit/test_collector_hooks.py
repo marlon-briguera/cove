@@ -99,8 +99,24 @@ int MsgSend(int coid, const void *smsg, size_t sbytes, void *rmsg, size_t rbytes
     }
     switch (type) {
     case COVE_REC_CHUNK: log_event("msg:chunk\n"); break;
-    case COVE_REC_PC:    log_event("msg:pc\n");    break;
-    case COVE_REC_SEQ:   log_event("msg:seq\n");   break;
+    case COVE_REC_PC: {
+        /* Log the value, not just the record type: a PC harvest is worthless
+         * if the recorded PC is not the caller's. */
+        uint64_t pc;
+        memcpy(&pc, ((const cove_msg_t *)smsg)->data, sizeof pc);
+        char line[64];
+        snprintf(line, sizeof line, "msg:pc=%llx\n", (unsigned long long)pc);
+        log_event(line);
+        break;
+    }
+    case COVE_REC_SEQ: {
+        uint32_t seq;
+        memcpy(&seq, ((const cove_msg_t *)smsg)->data, sizeof seq);
+        char line[64];
+        snprintf(line, sizeof line, "msg:seq=%u\n", seq);
+        log_event(line);
+        break;
+    }
     case COVE_REC_FLUSH: log_event("msg:flush\n"); break;
     default:             log_event("msg:other\n"); break;
     }
@@ -207,6 +223,7 @@ _HARNESS_C = r"""
 int cove_connect(void);
 int cove_collect_gcov(int coid, uint32_t seq);
 int cove_collect_pc(int coid, uint32_t seq);
+void __cyg_profile_func_enter(void *this_fn, void *call_site);
 
 #if defined(HARNESS_EXPLICIT_GCOV)
 int main(void)
@@ -220,7 +237,10 @@ int main(void)
 {
     int coid = cove_connect();
     if (coid < 0) return 3;
-    return cove_collect_pc(coid, 1) == 0 ? 0 : 4;
+    /* A real -finstrument-functions call site: this exact PC must reach the wire. */
+    __cyg_profile_func_enter((void *)(uintptr_t)0x400100, NULL);
+    __cyg_profile_func_enter((void *)(uintptr_t)0x400200, NULL);
+    return cove_collect_pc(coid, 7) == 0 ? 0 : 4;
 }
 #else
 /* No explicit harvest: the destructor must own the single frame. */
@@ -263,7 +283,15 @@ def _compile(tmp_path: Path, mode: str) -> Path:
         "-Wl,--wrap=fopen",
         "-Wl,--wrap=unlink",
     ]
-    subprocess.run(argv, cwd=build, check=True, capture_output=True, text=True)
+    subprocess.run(
+        argv,
+        cwd=build,
+        # gcc's own temporaries stay in the test's .scratch/, never the host TMPDIR.
+        env={**os.environ, "TMPDIR": str(build)},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
     return binary
 
 
@@ -292,6 +320,28 @@ def _run(tmp_path: Path, mode: str) -> list[str]:
     return log.read_text(encoding="utf-8").splitlines()
 
 
+def test_compiler_temporary_files_stay_in_scratch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, object] = {}
+    real_run = subprocess.run
+
+    def spy(argv: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen.update(kwargs)
+        return real_run(argv, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(subprocess, "run", spy)
+
+    _compile(tmp_path, "destructor")
+
+    build = tmp_path / "c-harness-destructor"
+    env = seen["env"]
+    assert isinstance(env, dict)
+    # gcc's own temporaries stay inside the test's .scratch/ tree, never the host TMPDIR.
+    assert env["TMPDIR"] == str(build)
+    assert Path(str(build)).is_relative_to(tmp_path)
+
+
 def test_destructor_connects_before_the_pathname_selftest(tmp_path: Path) -> None:
     events = _run(tmp_path, "destructor")
 
@@ -314,6 +364,15 @@ def test_explicit_gcov_harvest_and_exit_send_exactly_one_frame(tmp_path: Path) -
 def test_explicit_pc_harvest_and_exit_send_exactly_one_frame(tmp_path: Path) -> None:
     events = _run(tmp_path, "explicit-pc")
 
+    # Both recorded PCs and the harvest's own SEQ, then exactly one FLUSH.
+    assert events == [
+        "connect",
+        "msg:pc=400100",
+        "msg:pc=400200",
+        "msg:seq=7",
+        "msg:flush",
+    ], events
     assert events.count("msg:flush") == 1, events
+    # The destructor must have stood down: no selftest, no gcov frame.
     assert "selftest" not in events, f"the destructor added a gcov frame: {events}"
     assert "msg:chunk" not in events, f"a pc harvest must not flush gcov: {events}"

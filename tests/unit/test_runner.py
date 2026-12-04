@@ -878,6 +878,203 @@ def test_tcp_guest_connecting_with_no_bytes_is_still_a_transport_error(
     assert time.monotonic() - started < 4
 
 
+def test_serial_bare_end_marker_open_past_the_deadline_is_a_timeout(
+    tmp_path: Path,
+) -> None:
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    # The guest writes the marker but no newline and keeps the wire open. The
+    # marker is only a whole line at EOF, and there is no EOF here: it is a slow
+    # guest, not a verified frame.
+    frame = _frame(b"real-frame").rstrip("\n")
+    qemu = _fake_qemu(
+        tmp_path,
+        f"sys.stdout.write({frame!r})\n"
+        "sys.stdout.flush()\n"
+        "time.sleep(60)\n",
+    )
+
+    with pytest.raises(RunnerError) as excinfo:
+        run_qemu_harvest(ifs, qemu=qemu, timeout=0.4)
+
+    assert excinfo.value.code == ERR_QEMU_TIMEOUT
+    assert excinfo.value.timed_out is True
+
+
+def test_serial_lone_cr_does_not_complete_the_end_marker_line(
+    tmp_path: Path,
+) -> None:
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    # A lone \r is payload: the marker line is still open, so this is no frame.
+    frame = _frame(b"real-frame").rstrip("\n") + "\rmore\n"
+    qemu = _fake_qemu(
+        tmp_path,
+        f"sys.stdout.write({frame!r})\n"
+        "sys.stdout.flush()\n"
+        "time.sleep(60)\n",
+    )
+
+    with pytest.raises(RunnerError) as excinfo:
+        run_qemu_harvest(ifs, qemu=qemu, timeout=0.4)
+
+    assert excinfo.value.code == ERR_QEMU_TIMEOUT
+
+
+def test_debug_serial_decodes_utf8_split_across_reads(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    frame = _frame(crc="deadbeef")
+    qemu = _fake_qemu(
+        tmp_path,
+        "sys.stdout.buffer.write(b'caf\\xc3')\n"
+        "sys.stdout.buffer.flush()\n"
+        "time.sleep(0.2)\n"
+        "sys.stdout.buffer.write(b'\\xa9\\n')\n"
+        "sys.stdout.buffer.flush()\n"
+        "time.sleep(0.1)\n"
+        f"sys.stdout.buffer.write({frame.encode()!r})\n"
+        "sys.stdout.buffer.flush()\n"
+        "time.sleep(0.2)\n",
+    )
+
+    with pytest.raises(RunnerError):
+        run_qemu_harvest(ifs, qemu=qemu, timeout=5, debug_serial=True)
+
+    err = capsys.readouterr().err
+    assert "café" in err
+    assert "\ufffd" not in err, "a split multi-byte character must not corrupt"
+
+
+def test_serial_teardown_tail_includes_bytes_drained_after_shutdown(
+    tmp_path: Path,
+) -> None:
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    frame = _frame(crc="deadbeef")
+    # The corrupt frame ends acquisition; the guest ignores SIGTERM long enough
+    # to write one more serial line, which only the teardown drain can collect.
+    qemu = _fake_qemu(
+        tmp_path,
+        "import signal\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"sys.stdout.write({frame!r})\n"
+        "sys.stdout.flush()\n"
+        "time.sleep(0.3)\n"
+        "sys.stdout.write('serial-teardown-line\\n')\n"
+        "sys.stdout.flush()\n"
+        "time.sleep(30)\n",
+    )
+
+    with pytest.raises(RunnerError) as excinfo:
+        run_qemu_harvest(ifs, qemu=qemu, timeout=6)
+
+    assert excinfo.value.code == ERR_FRAME_CORRUPT
+    assert "serial-teardown-line" in excinfo.value.tail_lines
+
+
+def test_tcp_teardown_tail_and_echo_decode_utf8_split_across_acquisition(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    _require_free_guest_port()
+    frame = _frame(crc="deadbeef")
+    (tmp_path / "frame.txt").write_text(frame, encoding="utf-8")
+    # "pre \xc3" is serial read before the TCP frame; "\xa9 post\n" is written
+    # only during teardown. The decoder must span both, or é corrupts.
+    qemu = _fake_qemu(
+        tmp_path,
+        "import signal, socket\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "sys.stdout.buffer.write(b'pre \\xc3')\n"
+        "sys.stdout.buffer.flush()\n"
+        "time.sleep(0.2)\n"
+        "s = socket.create_connection(('127.0.0.1', "
+        f"{runner.GUEST_TCP_PORT}), timeout=4)\n"
+        "s.sendall((H / 'frame.txt').read_bytes())\n"
+        "s.close()\n"
+        "time.sleep(0.3)\n"
+        "sys.stdout.buffer.write(b'\\xa9 post\\n')\n"
+        "sys.stdout.buffer.flush()\n"
+        "time.sleep(30)\n",
+    )
+
+    with pytest.raises(RunnerError) as excinfo:
+        run_qemu_harvest(
+            ifs, qemu=qemu, transport="tcp", timeout=6, debug_serial=True
+        )
+
+    assert "pre é post" in excinfo.value.tail_lines
+    err = capsys.readouterr().err
+    assert "pre é post" in err
+    assert "\ufffd" not in err
+
+
+def test_tcp_bare_end_marker_open_past_the_deadline_is_a_transport_timeout(
+    tmp_path: Path,
+) -> None:
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    _require_free_guest_port()
+    frame = _frame(b"real-frame").rstrip("\n")
+    qemu = _fake_qemu(
+        tmp_path,
+        "import socket, time\n"
+        "s = socket.create_connection(('127.0.0.1', "
+        f"{runner.GUEST_TCP_PORT}), timeout=4)\n"
+        f"s.sendall({frame.encode()!r})\n"
+        "time.sleep(60)\n",
+    )
+
+    with pytest.raises(RunnerError) as excinfo:
+        run_qemu_harvest(ifs, qemu=qemu, transport="tcp", timeout=0.4)
+
+    assert excinfo.value.code == ERR_TCP_TRANSPORT
+    assert excinfo.value.timed_out is True
+    assert "within 0.4s" in excinfo.value.message
+
+
+def test_missing_stdout_still_reaps_the_child_and_closes_the_listener(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    _require_free_guest_port()
+
+    class _NoStdout:
+        stdout = None
+        returncode = None
+
+        def __init__(self) -> None:
+            self.reaped = False
+
+        def poll(self) -> int | None:
+            return 0 if self.reaped else None
+
+        def terminate(self) -> None:
+            self.reaped = True
+
+        def kill(self) -> None:
+            self.reaped = True
+
+        def wait(self, timeout: float | None = None) -> int:
+            self.reaped = True
+            return 0
+
+    fake = _NoStdout()
+    monkeypatch.setattr(runner, "_spawn", lambda *a, **k: fake)
+
+    with pytest.raises(AssertionError):
+        run_qemu_harvest(ifs, qemu="/bin/true", transport="tcp", timeout=1)
+
+    assert fake.reaped, "the child must be reaped even when stdout is missing"
+    probe = socket.create_server(("127.0.0.1", runner.GUEST_TCP_PORT))
+    probe.close()
+
+
 def test_tcp_argv_requests_a_virtio_nic(tmp_path: Path) -> None:
     ifs = tmp_path / "cove.ifs"
     ifs.write_bytes(b"ifs")
