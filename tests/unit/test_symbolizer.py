@@ -203,6 +203,31 @@ def test_gcov_harvest_drops_counted_lines_the_scanner_calls_non_executable(
     assert harvest.lines == {"fixtures/hal.c": {1: 1, 3: 1, 4: 1, 12: 1}}
 
 
+def test_gcov_harvest_fails_closed_when_every_line_is_non_executable(
+    tmp_path: Path,
+) -> None:
+    """A body with only braces has no executable line: an empty harvest, not data."""
+    target = _repo(tmp_path)
+    gcno = target / "fixtures" / "hal.gcno"
+    gcno.write_bytes(_gcno_bytes(target / "qnx_agent"))
+    (tmp_path / "braces.gcov").write_text(
+        "-:    0:Source:fixtures/hal.c\n"
+        "-:    1:{\n"
+        "    3:    2:}\n"
+        "-:    3:{\n"
+        "    1:    4:}\n",
+        encoding="utf-8",
+    )
+    gcov = _tool(tmp_path, "ntox86_64-gcov", f"cat '{tmp_path / 'braces.gcov'}'")
+
+    with pytest.raises(RunnerError) as raised:
+        symbolize_frame(
+            _frame(), mode="gcov", gcno=gcno, source_root=target, gcov=gcov
+        )
+
+    assert raised.value.code == "ERR_GCOV"
+
+
 def test_gcov_harvest_filters_by_the_source_gcov_annotated_not_the_repo_copy(
     tmp_path: Path,
 ) -> None:

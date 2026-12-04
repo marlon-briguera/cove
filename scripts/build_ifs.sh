@@ -14,8 +14,22 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 QNX_SDP="${QNX_SDP:-/home/pancho/qnx800}"
 
-if [ ! -f "$QNX_SDP/qnxsdp-env.sh" ]; then
-    echo "build_ifs.sh: QNX SDP not found at $QNX_SDP" >&2
+if [ -z "${QNX_SDP// /}" ] || [ ! -f "$QNX_SDP/qnxsdp-env.sh" ]; then
+    echo "build_ifs.sh: QNX SDP not found at ${QNX_SDP:-<empty>}" \
+         "(qnxsdp-env.sh must be a regular file)" >&2
+    exit 1
+fi
+
+# Callers may pin every intermediate inside their own per-run scratch dir; the
+# default is the checkout's .scratch/. A symlink would let mkifs write elsewhere.
+SCRATCH="${COVE_SCRATCH_DIR:-$ROOT/.scratch}"
+if [ -L "$SCRATCH" ] || { [ -e "$SCRATCH" ] && [ ! -d "$SCRATCH" ]; }; then
+    echo "build_ifs.sh: refusing scratch dir $SCRATCH (symlink or not a directory)" >&2
+    exit 1
+fi
+mkdir -p "$SCRATCH"
+if [ -L "$SCRATCH" ] || [ ! -d "$SCRATCH" ]; then
+    echo "build_ifs.sh: scratch dir $SCRATCH is not a real directory" >&2
     exit 1
 fi
 
@@ -23,13 +37,13 @@ fi
 source "$QNX_SDP/qnxsdp-env.sh"
 
 cd "$ROOT"
-mkdir -p build .scratch/tmp
+mkdir -p build "$SCRATCH/tmp"
 
 # Keep every compiler/mkifs intermediate inside gitignored scratch. TMPDIR is
 # honoured by mkifs and the gcc/ld phases, but qcc's own driver scratch dir is
 # named with glibc tmpnam(), which always returns /tmp. Bind .scratch/tmp over
 # /tmp in a private mount namespace so nothing escapes scratch either way.
-export TMPDIR="$ROOT/.scratch/tmp"
+export TMPDIR="$SCRATCH/tmp"
 # The env var is a hint, not proof: a caller may have exported it without ever
 # entering a namespace. Compare device:inode so /tmp must really BE $TMPDIR.
 tmp_id=$(stat -c '%d:%i' /tmp) || { echo 'build_ifs.sh: stat /tmp failed' >&2; exit 1; }
@@ -45,7 +59,7 @@ if [ "$tmp_id" != "$scratch_id" ]; then
     fi
     exec env COVE_TMP_ISOLATED=1 unshare --user --map-root-user --mount \
         bash -c 'mount --bind "$1" /tmp || { echo "build_ifs.sh: bind-mount of $1 over /tmp failed" >&2; exit 1; }; exec bash "$2"' _ \
-        "$ROOT/.scratch/tmp" "$ROOT/scripts/build_ifs.sh"
+        "$SCRATCH/tmp" "$ROOT/scripts/build_ifs.sh"
 fi
 
 # T-003 owns fixtures/hal_qnx.c. Until it lands, fall back to the spike fixture.
@@ -79,8 +93,8 @@ export COVE_BUILD
 
 # mkifs drops .sym artifacts next to the buildfile by default; keep them out of
 # the repo root and inside gitignored scratch.
-mkdir -p .scratch/mkifs
+mkdir -p "$SCRATCH/mkifs"
 
-mkifs -o .scratch/mkifs qnx_agent/cove.build build/cove-x86_64.ifs
+mkifs -o "$SCRATCH/mkifs" qnx_agent/cove.build build/cove-x86_64.ifs
 
 echo "build_ifs.sh: wrote build/cove-x86_64.ifs"

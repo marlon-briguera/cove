@@ -246,9 +246,13 @@ def _parse_gcov(
     lines: dict[str, dict[int, int]] = {}
     for file, hits_by_line in counts.items():
         executable = _executable_lines(sources[file])
-        lines[file] = {
+        kept = {
             line: hits for line, hits in hits_by_line.items() if line in executable
         }
+        # An empty file entry is not a harvest: omit it so an all-filtered body
+        # leaves {} and fails closed as ERR_GCOV instead of masquerading as data.
+        if kept:
+            lines[file] = kept
     return {file: dict(sorted(entry.items())) for file, entry in sorted(lines.items())}
 
 

@@ -29,7 +29,15 @@ import pytest
 from cove.models import _scratch_dir
 
 ROOT = Path(__file__).resolve().parents[2]
-QNX_SDP = Path("/home/pancho/qnx800")
+# Same knob, default and regular-file rule as the Makefile. A blank QNX_SDP is
+# refused, never read as the filesystem root; only an unset one gets the default.
+SDP_ENV = os.environ.get("QNX_SDP")
+if SDP_ENV is None:
+    QNX_SDP = Path("/home/pancho/qnx800")
+elif SDP_ENV.strip():
+    QNX_SDP = Path(SDP_ENV)
+else:
+    QNX_SDP = Path("/cove-refused-empty-QNX_SDP")
 BUILD_SCRIPT = ROOT / "scripts" / "build_ifs.sh"
 IFS = ROOT / "build" / "cove-x86_64.ifs"
 GCNO = ROOT / "build" / "hal_qnx.gcno"
@@ -65,6 +73,7 @@ EXPECTED_DIFFS = {
 
 
 def _available() -> bool:
+    # Exactly the Makefile's prerequisite: a regular qnxsdp-env.sh, not a dir.
     return (QNX_SDP / "qnxsdp-env.sh").is_file() and (
         shutil.which("qemu-system-x86_64") is not None
     )
@@ -80,28 +89,32 @@ pytestmark = pytest.mark.skipif(
 
 
 def _run_dir(prefix: str) -> Path:
-    """A fresh ``mkdtemp`` dir inside the checkout's validated ``.scratch/``."""
-    return Path(tempfile.mkdtemp(dir=_scratch_dir(ROOT), prefix=prefix))
+    """A fresh ``mkdtemp`` dir inside the checkout's validated ``.scratch/``.
+
+    Every dir created this way is tracked, so teardown deletes exactly what this
+    process made and never anything else that happens to live in ``.scratch/``.
+    """
+    path = Path(tempfile.mkdtemp(dir=_scratch_dir(ROOT), prefix=prefix))
+    _RUN_DIRS.append(path)
+    return path
+
+
+_RUN_DIRS: list[Path] = []
 
 
 @pytest.fixture(scope="module", autouse=True)
 def _cleanup_run_dirs():
-    """Delete exactly the dirs a passing run created (pytest's own dirs too)."""
-    before = {path.name for path in _scratch_dir(ROOT).iterdir()}
+    """Delete exactly the dirs this run's ``mkdtemp`` calls created."""
     yield
-    scratch = _scratch_dir(ROOT)
-    for path in scratch.iterdir():
-        if path.name not in before and path.is_dir() and not path.is_symlink():
-            shutil.rmtree(path, ignore_errors=True)
+    for path in _RUN_DIRS:
+        shutil.rmtree(path, ignore_errors=True)
+    _RUN_DIRS.clear()
 
 
 def _live_html() -> Path:
     """The acceptance-criterion report path, refusing a symlinked destination."""
-    scratch = _scratch_dir(ROOT)
-    html = scratch / "live.html"
-    if html.is_symlink():
-        html.unlink()  # never follow a pre-planted link out of .scratch/
-    assert not html.is_symlink()
+    html = _scratch_dir(ROOT) / "live.html"
+    assert not html.is_symlink(), f"{html} is a planted symlink; refusing to write"
     return html
 
 
@@ -110,9 +123,11 @@ def _live_html() -> Path:
 
 def _build_stable_ifs() -> Path:
     assert BUILD_SCRIPT.is_file(), f"missing {BUILD_SCRIPT}"
+    scratch = _run_dir("live-qemu-stable-")
     result = subprocess.run(
         ["bash", str(BUILD_SCRIPT)],
         cwd=ROOT,
+        env=dict(os.environ, COVE_SCRATCH_DIR=str(scratch)),
         capture_output=True,
         text=True,
         timeout=BUILD_TIMEOUT_S,
@@ -122,6 +137,8 @@ def _build_stable_ifs() -> Path:
         f"stdout:\n{result.stdout[-4000:]}\nstderr:\n{result.stderr[-4000:]}"
     )
     assert IFS.is_file() and GCNO.is_file(), "build_ifs.sh did not produce IFS + gcno"
+    # mkifs' .sym/tmp intermediates stayed in this run's dir, not a fixed path.
+    assert (scratch / "mkifs").is_dir(), "build_ifs.sh ignored COVE_SCRATCH_DIR"
     return IFS
 
 
@@ -261,11 +278,15 @@ _DIFF_LINE = re.compile(r"^  (?P<symbol>[-+~!]) (?P<location>[^\s]+:\d+)(?:  |$)
 
 
 def _cli_diff_entries(stdout: str) -> list[tuple[str, str]]:
-    """Every diff entry, parsed at line granularity (never a substring match)."""
+    """Every drift diff entry, parsed at line granularity (never a substring match).
+
+    A divergence line shares the ``  <symbol> <file>:<line>`` shape (``!``), so a
+    line carrying ``run1=`` is a divergence, not a drift.
+    """
     return [
         (match.group("symbol"), match.group("location"))
         for line in stdout.splitlines()
-        if (match := _DIFF_LINE.match(line))
+        if "run1=" not in line and (match := _DIFF_LINE.match(line))
     ]
 
 
@@ -303,14 +324,49 @@ class _TbodyRows(HTMLParser):
             self._row = None
 
 
-def _html_drift_rows(report: str) -> set[tuple[str, str]]:
+DRIFT_SYMBOLS = set(SYMBOL.values())
+
+
+def _html_rows(report: str) -> list[list[str]]:
+    """Every ``<tbody>`` row, in document order, duplicates and oddities intact."""
     parser = _TbodyRows()
     parser.feed(report)
-    return {
-        (row[0], row[1])
-        for row in parser.rows
-        if len(row) >= 2 and re.fullmatch(r"[^\s]+:\d+", row[1])
-    }
+    return parser.rows
+
+
+def _html_drift_rows(report: str) -> list[tuple[str, str]]:
+    """Every drift row as ``(symbol, file:line)``: a list, duplicates kept.
+
+    A row starting with a drift symbol but missing its location cell is malformed
+    and raises rather than being dropped from the comparison.
+    """
+    rows: list[tuple[str, str]] = []
+    for row in _html_rows(report):
+        if not row or row[0] not in DRIFT_SYMBOLS:
+            continue
+        assert len(row) >= 2, f"drift row has no location cell: {row}"
+        rows.append((row[0], row[1]))
+    return rows
+
+
+def _cli_summary_lines(stdout: str) -> list[str]:
+    """The full summary line(s): ``<n> drift items: <n> <class>, ...``."""
+    return [
+        line for line in stdout.splitlines() if re.match(r"^\d+ drift items: ", line)
+    ]
+
+
+def _assert_zero_drift_rows(stdout: str, report: str) -> None:
+    """No drift diff line and no drift table row may survive an UNSTABLE plan."""
+    assert not [
+        line for line in stdout.splitlines()
+        if _DIFF_LINE.match(line) and "run1=" not in line
+    ], stdout
+    assert "drift items:" not in stdout, stdout
+    assert _html_drift_rows(report) == [], report
+    # The drift table itself (caption + legend) must not be rendered at all.
+    assert "Four drift classes:" not in report, report
+    assert "Drift diff blocked" in report
 
 
 # ---- 2. live CLI: four drift classes inside the latency budget ------------
@@ -339,17 +395,21 @@ def test_live_cli_detects_all_four_drift_classes_under_ten_seconds(
     # Exactly the four seeded diffs, one full line each: no substring can pass
     # (":570" or a duplicate entry would break the equality).
     assert sorted(_cli_diff_entries(out)) == sorted(EXPECTED_DIFFS), out
-    # Exact summary counts, so "11 stale" or "1 staleX" cannot satisfy it.
-    assert (
+    # The complete summary line, compared exactly and appearing once: a substring
+    # could pass on "14 drift items" or a duplicated tally.
+    summary = (
         "4 drift items: 1 newly-uncovered, 1 covered-but-expected-zero, "
-        "1 stale, 1 never-hit-qnx-only" in out
-    ), out
+        "1 stale, 1 never-hit-qnx-only"
+    )
+    assert _cli_summary_lines(out) == [summary], out
 
     assert html.is_file() and html.stat().st_size > 0
     report = html.read_text(encoding="utf-8")
-    # Each expected (class symbol, file:line) owns its own table-body row; the
-    # caption/legend text cannot satisfy this.
-    assert _html_drift_rows(report) == EXPECTED_DIFFS, report
+    # Every row is preserved in order (duplicates and malformed rows included);
+    # the caption/legend text cannot satisfy this.
+    rows = _html_drift_rows(report)
+    assert len(rows) == 4, report
+    assert sorted(rows) == sorted(EXPECTED_DIFFS), report
     # The demo banner ships hidden and is only unhidden by ?demo=1.
     banner = re.search(r'id="demo-banner"[^>]*>', report)
     assert banner is not None, "HTML report has no demo banner element"
@@ -482,6 +542,14 @@ def unstable_run(built_ifs: Path, seeded_ifs: Path):
     return run, bindir, lock, lock.with_name(lock.name + ".bak"), lock.read_bytes()
 
 
+def _cli_divergence_entries(stdout: str) -> list[str]:
+    """Every ``  ! file:line  run1=A, run2=B`` line, whole line."""
+    return [
+        line for line in stdout.splitlines()
+        if re.fullmatch(r"  ! [^\s]+:\d+  run1=-?\d+, run2=-?\d+", line)
+    ]
+
+
 def test_live_cli_plan_reports_unstable_and_blocks_the_drift_diff(
     unstable_run,
 ) -> None:
@@ -503,16 +571,18 @@ def test_live_cli_plan_reports_unstable_and_blocks_the_drift_diff(
     assert "[UNSTABLE]" in planned.stdout, out
     assert "[DRIFT]" not in planned.stdout, out
     assert "DEMO MODE" not in planned.stdout, out
-    # The divergent line is line 57: hit only under COVE_FLAKY_SEED.
-    assert "! fixtures/hal_qnx.c:57  run1=0, run2=1" in planned.stdout, out
+    # The complete divergence set: line 57 itself, plus the two hal_trace() body
+    # lines each extra call reaches. Anything else, or anything missing, fails.
+    assert _cli_divergence_entries(planned.stdout) == [
+        "  ! fixtures/hal_qnx.c:42  run1=1, run2=2",
+        "  ! fixtures/hal_qnx.c:44  run1=1, run2=2",
+        "  ! fixtures/hal_qnx.c:57  run1=0, run2=1",
+    ], out
     assert "drift diff blocked" in planned.stdout, out
-    # Fail-closed: an UNSTABLE verdict never renders a drift diff.
-    assert "newly-uncovered" not in planned.stdout, out
+    # Fail-closed: an UNSTABLE verdict renders zero drift rows, CLI and HTML.
     report = html.read_text(encoding="utf-8")
-    assert "[UNSTABLE]" in report
-    assert "Drift diff blocked" in report
+    _assert_zero_drift_rows(planned.stdout, report)
     assert "fixtures/hal_qnx.c:57" in report
-    assert "newly-uncovered (-)" not in report
     banner = re.search(r'id="demo-banner"[^>]*>', report)
     assert banner is not None and "hidden" in banner.group(0)
     # Plan is read-only: the baseline text stays byte-identical.
@@ -537,7 +607,11 @@ def test_live_cli_apply_refuses_unstable_and_leaves_the_lock_untouched(
         str(run / "probe.html"),
         path_prefix=bindir,
     )
-    assert "fixtures/hal_qnx.c:57  run1=0, run2=1" in probed.stdout, probed.stdout
+    assert _cli_divergence_entries(probed.stdout) == [
+        "  ! fixtures/hal_qnx.c:42  run1=1, run2=2",
+        "  ! fixtures/hal_qnx.c:44  run1=1, run2=2",
+        "  ! fixtures/hal_qnx.c:57  run1=0, run2=1",
+    ], probed.stdout
 
     _reset_shim(run)
     applied, _ = _run_cli(
@@ -556,3 +630,57 @@ def test_live_cli_apply_refuses_unstable_and_leaves_the_lock_untouched(
 
 
 # ---- 5. live apply + [PASS] + undo roundtrip -----------------------------
+
+
+def test_live_apply_plan_undo_roundtrip_reaches_pass(
+    built_ifs: Path,
+    seeded_ifs: Path,
+) -> None:
+    """Real subprocesses: promote the all-hit harvest, PASS, then restore bytes."""
+    run = _run_dir("live-qemu-roundtrip-")
+    lock = run / "roundtrip.lock"
+    original = LOCK.read_bytes()
+    lock.write_bytes(original)
+    backup = lock.with_name(lock.name + ".bak")
+    html = run / "pass.html"
+
+    # Every boot of the seeded image hits line 57, so every executable QNX-only
+    # line is covered and the promoted baseline can reach [PASS].
+    applied, _ = _run_cli(
+        "apply", "--ifs", str(seeded_ifs), "--lock", str(lock)
+    )
+    assert applied.returncode == 0, (
+        f"live apply exit {applied.returncode}\nstdout:\n{applied.stdout}\n"
+        f"stderr:\n{applied.stderr}"
+    )
+    assert backup.is_file(), "apply did not write the .bak"
+    assert backup.read_bytes() == original, "the .bak is not the pre-apply lock"
+
+    planned, _ = _run_cli(
+        "plan",
+        "--ifs",
+        str(seeded_ifs),
+        "--lock",
+        str(lock),
+        "--html",
+        str(html),
+    )
+    assert planned.returncode == 0, (
+        f"live plan exit {planned.returncode}\nstdout:\n{planned.stdout}\n"
+        f"stderr:\n{planned.stderr}"
+    )
+    lines = planned.stdout.splitlines()
+    assert lines[0].startswith("[PASS]"), planned.stdout
+    assert "0 drift lines vs coverage.lock" in lines, planned.stdout
+    assert _cli_diff_entries(planned.stdout) == [], planned.stdout
+    assert _cli_summary_lines(planned.stdout) == [], planned.stdout
+    report = html.read_text(encoding="utf-8")
+    assert "[PASS]" in report, "HTML report is not a PASS"
+    assert _html_drift_rows(report) == [], report
+
+    undone, _ = _run_cli("undo", "--lock", str(lock))
+    assert undone.returncode == 0, (
+        f"live undo exit {undone.returncode}\nstdout:\n{undone.stdout}\n"
+        f"stderr:\n{undone.stderr}"
+    )
+    assert lock.read_bytes() == original, "undo did not restore the baseline bytes"
