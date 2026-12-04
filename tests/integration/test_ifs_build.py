@@ -33,6 +33,8 @@ DEV_PATH = "/dev/coverage"
 # start, short enough that a hung guest fails the suite instead of hanging it.
 BUILD_TIMEOUT_S = 600
 BOOT_DEADLINE_S = 120
+# Bounded drain after the stop marker so a duplicate frame is seen, not missed.
+GRACE_S = 0.25
 
 
 def _mkifs() -> str:
@@ -115,29 +117,38 @@ def _boot_until(built_ifs: Path, stop: str,
     deadline = time.monotonic() + deadline_s
     chunks: list[bytes] = []
     seen = b""
+    # After the stop marker, keep reading briefly so a second frame (which the
+    # strict parser must reject) is captured instead of dying with QEMU.
+    grace_deadline: float | None = None
 
     try:
         while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            now = time.monotonic()
+            if grace_deadline is not None and now >= grace_deadline:
+                break
+            if now >= deadline:
                 raise AssertionError(
                     f"{stop!r} not seen within {deadline_s}s; guest hung.\n"
                     f"serial so far:\n{_tail(chunks)}"
                 )
-            if not sel.select(remaining):
+            if not sel.select(deadline - now):
+                if grace_deadline is not None:
+                    break  # quiet grace window: no second frame
                 raise AssertionError(
                     f"no serial data for the remaining deadline window.\n"
                     f"serial so far:\n{_tail(chunks)}"
                 )
             chunk = os.read(proc.stdout.fileno(), 65536)
             if not chunk:
+                if grace_deadline is not None:
+                    break  # guest closed during grace
                 raise AssertionError(
                     f"serial closed before {stop!r}.\nserial so far:\n{_tail(chunks)}"
                 )
             chunks.append(chunk)
             seen += chunk
-            if stop.encode() in seen:
-                break
+            if grace_deadline is None and stop.encode() in seen:
+                grace_deadline = min(time.monotonic() + GRACE_S, deadline)
     finally:
         sel.close()
         _reap(proc)
@@ -200,31 +211,46 @@ def _reap(proc: subprocess.Popen[bytes]) -> None:
         proc.wait(timeout=10)
 
 
-def _parse_strict_frame(serial: str) -> dict[str, str]:
-    starts = serial.count(START)
-    ends = serial.count(END)
-    assert starts == 1, f"expected exactly one {START}, saw {starts}"
-    assert ends == 1, f"expected exactly one {END}, saw {ends}"
+def _lines(serial: str) -> list[str]:
+    """Split on LF and drop only the trailing CR of a CRLF pair.
 
-    body = serial.split(START, 1)[1].split(END, 1)[0]
+    Spaces are significant: no field may be padded, and markers must be lines
+    of their own, never embedded in other text.
+    """
+    out = []
+    for raw in serial.split("\n"):
+        out.append(raw[:-1] if raw.endswith("\r") else raw)
+    return out
+
+
+def _parse_strict_frame(serial: str) -> dict[str, str]:
+    lines = _lines(serial)
+    starts = lines.count(START)
+    ends = lines.count(END)
+    assert starts == 1, f"expected exactly one {START} line, saw {starts}"
+    assert ends == 1, f"expected exactly one {END} line, saw {ends}"
+
+    start = lines.index(START)
+    end = lines.index(END)
+    assert start < end, f"{END} appeared before {START}"
+
     fields: dict[str, str] = {}
-    for raw in body.splitlines():
-        line = raw.strip()
-        if not line:
-            continue
+    for line in lines[start + 1 : end]:
+        assert line == line.strip(), f"unexpected surrounding space: {line!r}"
         assert "=" in line, f"malformed wire line (no '='): {line!r}"
         key, _, value = line.partition("=")
-        key = key.strip()
         assert KEY_RE.match(key), f"malformed wire key: {key!r}"
         assert key not in fields, f"duplicate wire key: {key}"
-        fields[key] = value.strip()
+        fields[key] = value
 
     missing = REQUIRED_KEYS - fields.keys()
     assert not missing, f"missing wire keys: {sorted(missing)}"
 
     assert fields["VERSION"] == "1", f"VERSION must be 1, got {fields['VERSION']!r}"
     assert fields["MODE"] in {"gcov", "pc"}, f"bad MODE {fields['MODE']!r}"
-    assert fields["SEQ"].isdigit(), f"SEQ must be numeric, got {fields['SEQ']!r}"
+    seq = fields["SEQ"]
+    assert re.fullmatch(r"[0-9]+", seq), f"SEQ must be decimal digits, got {seq!r}"
+    assert 0 <= int(seq) <= 0xFFFFFFFF, f"SEQ out of uint32 range: {seq!r}"
 
     payload_b64 = fields["PAYLOAD_BASE64"]
     assert payload_b64, "PAYLOAD_BASE64 is empty"
@@ -271,6 +297,26 @@ def test_ephemeral_qemu_emits_one_strict_crc32_frame(built_ifs: Path) -> None:
 TCP_BUILD = ROOT / ".scratch" / "tcp_variant.build"
 
 
+def _isolated_tmp(argv: list[str]) -> list[str]:
+    """Wrap argv so it runs with .scratch/tmp bind-mounted over /tmp in a private
+    mount namespace, exactly like scripts/build_ifs.sh. Fails closed rather than
+    letting a build touch the host /tmp."""
+    unshare = shutil.which("unshare")
+    assert unshare, "unshare not installed; cannot isolate /tmp for mkifs"
+    probe = subprocess.run(
+        [unshare, "--user", "--map-root-user", "--mount", "true"],
+        capture_output=True,
+    )
+    assert probe.returncode == 0, "unshare cannot create a private mount namespace"
+    scratch = ROOT / ".scratch" / "tmp"
+    scratch.mkdir(parents=True, exist_ok=True)
+    return [
+        unshare, "--user", "--map-root-user", "--mount",
+        "bash", "-c", 'mount --bind "$1" /tmp || exit 1; shift; exec "$@"',
+        "_", str(scratch), *argv,
+    ]
+
+
 def _tcp_variant_ifs(built_ifs: Path) -> Path:
     """Same image, but the collector is asked for TCP. Without io-sock it must
     fail closed at connect instead of silently falling back to /dev/ser1."""
@@ -287,6 +333,7 @@ def _tcp_variant_ifs(built_ifs: Path) -> Path:
         COVE_BUILD=str(ROOT / "build"),
         QNX_HOST=str(QNX_SDP / "host" / "linux" / "x86_64"),
         QNX_TARGET=str(QNX_SDP / "target" / "qnx"),
+        TMPDIR=str(ROOT / ".scratch" / "tmp"),
     )
     # mkifs shells out to qcc for relocatable ELF inputs; keep it on PATH.
     env["PATH"] = f"{env['QNX_HOST']}/usr/bin:" + env.get("PATH", "")
@@ -294,7 +341,7 @@ def _tcp_variant_ifs(built_ifs: Path) -> Path:
     symdir = ROOT / ".scratch" / "mkifs-tcp"
     symdir.mkdir(parents=True, exist_ok=True)
     result = subprocess.run(
-        [_mkifs(), "-o", str(symdir), str(TCP_BUILD), str(out)],
+        _isolated_tmp([_mkifs(), "-o", str(symdir), str(TCP_BUILD), str(out)]),
         cwd=ROOT,
         env=env,
         capture_output=True,

@@ -30,10 +30,16 @@ mkdir -p build .scratch/tmp
 # named with glibc tmpnam(), which always returns /tmp. Bind .scratch/tmp over
 # /tmp in a private mount namespace so nothing escapes scratch either way.
 export TMPDIR="$ROOT/.scratch/tmp"
-if [ -z "${COVE_TMP_ISOLATED:-}" ] && command -v unshare >/dev/null 2>&1 &&
-   unshare --user --map-root-user --mount true 2>/dev/null; then
+if [ -z "${COVE_TMP_ISOLATED:-}" ]; then
+    if ! command -v unshare >/dev/null 2>&1 ||
+       ! unshare --user --map-root-user --mount true 2>/dev/null; then
+        echo "build_ifs.sh: cannot create a private mount namespace to bind" \
+             "$ROOT/.scratch/tmp over /tmp" >&2
+        echo "build_ifs.sh: refusing to build on the host /tmp" >&2
+        exit 1
+    fi
     exec env COVE_TMP_ISOLATED=1 unshare --user --map-root-user --mount \
-        bash -c 'mount --bind "$1" /tmp || exit 1; exec bash "$2"' _ \
+        bash -c 'mount --bind "$1" /tmp || { echo "build_ifs.sh: bind-mount of $1 over /tmp failed" >&2; exit 1; }; exec bash "$2"' _ \
         "$ROOT/.scratch/tmp" "$ROOT/scripts/build_ifs.sh"
 fi
 

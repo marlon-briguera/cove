@@ -244,9 +244,13 @@ static int io_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *ocb)
     if (nbytes < sizeof(uint16_t)) return EINVAL;
     if (nbytes > sizeof(uint16_t) + COVE_MAX_PAYLOAD) return EINVAL;
 
-    /* resmgr_msgget() handles short local buffers and combined messages. */
+    /* resmgr_msgget() handles short local buffers and combined messages. A
+     * short copy must fail before decoding: `body` is static and would
+     * otherwise expose bytes from the previous client's message. */
     static uint8_t body[sizeof(uint16_t) + COVE_MAX_PAYLOAD];
-    if (resmgr_msgget(ctp, body, nbytes, sizeof msg->i) == -1) return errno;
+    ssize_t got = resmgr_msgget(ctp, body, nbytes, sizeof msg->i);
+    if (got == -1) return errno;
+    if ((size_t)got != nbytes) return EINVAL;
 
     uint16_t type = 0;
     memcpy(&type, body, sizeof type);
