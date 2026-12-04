@@ -387,32 +387,64 @@ def test_tool_lookup_preserves_symlink_traversal(
 def test_a_bare_override_missing_on_the_caller_path_fails_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # PATH='../bin' resolves from .scratch/, not the caller: the child would
-    # silently run a different tool. The lookup must fail before the spawn.
+    # A relative PATH entry can resolve from the child's cwd, not the caller's:
+    # PATH='bin' from .scratch/ finds .scratch/bin, which the caller never sees.
+    # The lookup must fail before the spawn, so the impostor can never run.
     repo = _repo(tmp_path)
-    (repo / ".scratch" / "bin").mkdir(parents=True)
-    _tool(repo / ".scratch" / "bin", "fake-addr2line", "exit 0\n")
+    bin_dir = repo / ".scratch" / "bin"
+    bin_dir.mkdir(parents=True)
+    elf = repo / "hal.elf"
+    elf.write_bytes(b"\x7fELF")
+    addr2line_marker = bin_dir / "addr2line.cwd"
+    gcov_marker = bin_dir / "gcov.cwd"
+    # The impostor writes the marker if it ever runs: a regression then fails
+    # the assertion below instead of silently passing.
+    _tool(
+        bin_dir,
+        "fake-addr2line",
+        f"printf '%s\\n' \"$PWD\" > '{addr2line_marker}'\nexit 0\n",
+    )
+    _tool(
+        bin_dir,
+        "fake-gcov",
+        f"printf '%s\\n' \"$PWD\" > '{gcov_marker}'\nexit 0\n",
+    )
+    gcno = repo / "fixtures" / "hal.gcno"
+    gcno.write_bytes(_gcno_bytes(repo / "qnx_agent"))
     monkeypatch.chdir(repo)
-    monkeypatch.setenv("PATH", f"../bin{os.pathsep}{os.environ['PATH']}")
 
+    # addr2line runs with cwd=.scratch/, where PATH='bin' resolves to the impostor.
+    monkeypatch.setenv("PATH", f"bin{os.pathsep}{os.environ['PATH']}")
     with pytest.raises(RunnerError) as excinfo:
         symbolizer._tool("ntox86_64-addr2line", "fake-addr2line")
-
     assert excinfo.value.code == "ERR_TOOL_NOT_FOUND"
     assert "fake-addr2line" in str(excinfo.value)
 
-    # End to end, the bare override is refused before any child spawn, so the
-    # .scratch/bin impostor can never run.
-    gcno = repo / "fixtures" / "hal.gcno"
-    gcno.write_bytes(_gcno_bytes(repo / "qnx_agent"))
+    with pytest.raises(RunnerError) as excinfo:
+        symbolize_frame(
+            _frame(mode="pc"),
+            mode="pc",
+            elf=elf,
+            source_root=repo,
+            addr2line="fake-addr2line",
+        )
+    assert excinfo.value.code == "ERR_TOOL_NOT_FOUND"
+    assert not addr2line_marker.exists()
+
+    # gcov runs with cwd=.scratch/gcov-*/obj, where PATH='../../bin' resolves to
+    # the same impostor directory.
+    monkeypatch.setenv("PATH", f"../../bin{os.pathsep}{os.environ['PATH']}")
+    with pytest.raises(RunnerError) as excinfo:
+        symbolizer._tool("ntox86_64-gcov", "fake-gcov")
+    assert excinfo.value.code == "ERR_TOOL_NOT_FOUND"
+    assert "fake-gcov" in str(excinfo.value)
 
     with pytest.raises(RunnerError) as excinfo:
         symbolize_frame(
-            _frame(), mode="gcov", gcno=gcno, source_root=repo, gcov="fake-addr2line"
+            _frame(), mode="gcov", gcno=gcno, source_root=repo, gcov="fake-gcov"
         )
-
     assert excinfo.value.code == "ERR_TOOL_NOT_FOUND"
-    assert not (repo / ".scratch" / "bin" / "tool.cwd").exists()
+    assert not gcov_marker.exists()
 
 
 def test_staging_rejects_a_scratch_dir_outside_the_repo(tmp_path: Path) -> None:

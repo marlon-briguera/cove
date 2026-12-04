@@ -14,6 +14,7 @@ from cove.models import (
     Harvest,
     Lockfile,
     PlanResult,
+    _repo_root,
     _staging_dir,
     apply_lockfile,
     load_lockfile,
@@ -594,3 +595,21 @@ def test_staging_dir_with_require_repo_refuses_an_external_input(tmp_path, monke
 
     # Nothing may be created beside an external --ifs.
     assert sorted(p.name for p in outside.parent.iterdir()) == ["cove.ifs"]
+
+
+def test_repo_root_does_not_match_through_unnormalized_dotdot(tmp_path, monkeypatch):
+    external = Path("/usr/bin/true")
+    if not external.is_file():
+        pytest.skip("needs a host executable outside any checkout")
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "build").mkdir()
+    monkeypatch.chdir(repo / "build")
+
+    escaping = Path(os.path.relpath(external, Path.cwd()))
+    assert ".." in escaping.parts
+
+    # A lexical walk passes through repo/build/.. (the checkout) and matches its
+    # .git, staging an external path inside this checkout. Resolution collapses
+    # the '..', so the escaped path has no checkout above it and fails closed.
+    assert _repo_root(escaping) is None

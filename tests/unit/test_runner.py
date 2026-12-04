@@ -1140,7 +1140,13 @@ def test_serial_teardown_drains_with_fds_above_selects_limit(
                 break
             if len(held) > 4096:
                 pytest.skip("cannot raise a file descriptor above FD_SETSIZE")
-        frame = run_qemu_harvest(ifs, qemu=qemu, timeout=5)
+        try:
+            frame = run_qemu_harvest(ifs, qemu=qemu, timeout=5)
+        except OSError as error:
+            # The spawn itself can run out of descriptors while they are held.
+            if error.errno in (errno.EMFILE, errno.ENFILE):
+                pytest.skip("no descriptor left to spawn the child")
+            raise
     finally:
         for fd in held:
             os.close(fd)
