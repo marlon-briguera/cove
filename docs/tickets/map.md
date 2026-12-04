@@ -8,7 +8,7 @@ Plan: [2026-12-04-cove-mvp.md](../superpowers/plans/2026-12-04-cove-mvp.md) | Sp
 | **T-002** | [C Preprocessor Scanner & Framed Transport Parser](T-002-preprocessor-and-frame-parser.md) | — | *(merged & cleaned)* | `done` |
 | **T-003** | [Dual-Harvest Reconciler, Seeded Fixture & ?demo=1 Bundle](T-003-reconciler-and-demo-fixtures.md) | T-001, T-002 | *(merged & cleaned)* | `done` |
 | **T-004** | [CLI Entrypoint, Terraform Diff & Escaped HTML Skeleton](T-004-cli-and-renderer-skeleton.md) | T-003 | *(merged & cleaned)* | `done` |
-| **T-005** | [QNX 8.0 /dev/coverage Resmgr, 90-Min gcov Spike & mkifs](T-005-qnx-gcov-spike-and-resmgr.md) | — | `.worktrees/wt-t005-qnx-agent-ifs` (`wt/t005-qnx-agent-ifs`) | `ready-for-agent` |
-| **T-006** | [Host QEMU Runner & Symbolizer](T-006-qemu-runner-and-symbolizer.md) | T-002, T-005 | `.worktrees/wt-t006-runner-symbolizer` (`wt/t006-runner-symbolizer`) | `blocked` |
+| **T-005** | [QNX 8.0 /dev/coverage Resmgr, 90-Min gcov Spike & mkifs](T-005-qnx-gcov-spike-and-resmgr.md) | — | *(merged & cleaned)* | `done` |
+| **T-006** | [Host QEMU Runner & Symbolizer](T-006-qemu-runner-and-symbolizer.md) | T-002, T-005 | `.worktrees/wt-t006-runner-symbolizer` (`wt/t006-runner-symbolizer`) | `ready-for-agent` |
 | **T-007** | [Live QNX 8.0 QEMU Integration & OMTM Verification](T-007-live-qemu-integration-and-omtm.md) | T-004, T-006 | `.worktrees/wt-t007-live-qemu-omtm` (`wt/t007-live-qemu-omtm`) | `blocked` |
 | **T-008** | [Final Gate 3 HTML Report Polish](T-008-final-html-report-polish.md) | T-004, Gate 3 final `mockup.html` | `.worktrees/wt-t008-final-html-polish` (`wt/t008-final-html-polish`) | `blocked-on-gate3` |

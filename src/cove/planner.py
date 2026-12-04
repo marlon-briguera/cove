@@ -17,8 +17,8 @@ from cove.models import (
 )
 from cove.scanner import scan_executable_lines, scan_qnx_only_lines
 
-# Target-tree infrastructure that never holds project sources.
-_SKIP_DIRS = frozenset({".git", ".scratch", ".worktrees", "build", "out"})
+# Target-tree infrastructure (and Cove's own QNX runtime agent) that never holds user fixtures.
+_SKIP_DIRS = frozenset({".git", ".scratch", ".worktrees", "build", "out", "qnx_agent"})
 
 # Spec order for the diff table. Precedence is enforced by branch order below,
 # so a zero-hit QNX-only line is never also emitted as newly-uncovered.

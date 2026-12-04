@@ -154,3 +154,8 @@ Append-only log of non-obvious failures, environment gotchas, and verified worka
 - **Symptom:** `export TMPDIR=.scratch/tmp` still left `file*_qcc_*` directories in `/tmp` after every build.
 - **Root Cause:** qcc's driver names its scratch dir with glibc `tmpnam()`, which always returns `/tmp` and ignores `TMPDIR`.
 - **Workaround:** after exporting `TMPDIR`, re-exec under `unshare --user --map-root-user --mount` with `.scratch/tmp` bind-mounted over `/tmp`. Build then touches no host `/tmp` entry.
+
+## [qnx] Running `qcc` / `make check-full` from `agy` shell needs `HOME=/home/pancho` (2026-12-04)
+- **Symptom:** `qcc` exits 129 (`You don't have a valid license for this product`) when invoked directly from an `agy` shell.
+- **Root Cause:** `agy` sets `HOME=/home/pancho/.agy-profiles/mbriguera`, whereas the QNX SDP 8.0 license lives under `/home/pancho/.qnx/`.
+- **Workaround:** Prefix QNX build/full-test commands with `HOME=/home/pancho` (e.g., `HOME=/home/pancho make check-full`). Never copy license files into the repo.
