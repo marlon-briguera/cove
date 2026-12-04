@@ -4,7 +4,7 @@
 - **Branch:** `wt/t002-scanner-framing`
 - **Date:** 2026-12-04T1341PHT
 - **Ticket:** `docs/tickets/T-002-preprocessor-and-frame-parser.md`
-- **Status:** complete, awaiting independent review
+- **Status:** review round 2 complete — all 8 CHANGES_REQUESTED findings fixed, awaiting re-review
 
 ## Skills loaded
 
@@ -70,3 +70,41 @@ PYTHONPATH=src pytest -q tests/unit
 
 Commit on `wt/t002-scanner-framing` only. `main`, Docker, KVM untouched; no
 `/tmp` writes; scratch not used.
+
+## Review round 2 — CHANGES_REQUESTED fixes (all 8)
+
+TDD: 9 regression tests added first, all failed for the stated reason
+(`IndexError`/wrong sets/uncaught marker handling), then implementations
+changed.
+
+| # | Finding | Fix |
+|---|---|---|
+| 1 | Backslash-continued directives | `_logical_lines()` splices continuations before parsing and yields the physical `(start, count)` span; QNX-only and executable sets expand that span, so physical 1-based lines are kept and no `IndexError` is possible. |
+| 2 | QNX-only accuracy | Replaced the two-valued `(may be true, may be false)` abstraction with exhaustive assignment evaluation: unknown macros in the *current and all earlier branches* of the group are enumerated (`_UNKNOWN_CAP = 12`, above which the group is assumed undecidable). Lexer returns `None` on `~`, char/string literals or stray punctuation; parser raises `_ParseError` on unbalanced/trailing tokens. Either way the condition is unknown, never raised. This also fixes the previously wrong `unknown && __QNX__` case (was "unknown", is now QNX-only). |
+| 3 | C comment rules | `_strip_comments()` tracks `"`/`'` literals with escapes and replaces every comment with a space, so `#ifdef/**/__QNX__` parses and `puts("/* x");` survives. |
+| 4 | `#elif` reachability | Frames keep `pending` (reachable and still falsifiable) plus the `prior` condition list; `_condition()` discounts assignments that would have taken an earlier branch. `#if defined(A) / #elif !defined(A) / #elif defined(__QNX__)` is now unreachable. |
+| 5 | Prototypes | `_PROTOTYPE` excludes declaration-form statements (`int helper(void);`, `static const char *name(void);`) while leaving calls and statement keywords (`return qnx_main();`) executable. |
+| 6 | Frame envelope | Duplicate/nested `@@COVE_START@@` and repeated field names raise `ERR_FRAME_CORRUPT` via `_corrupt(..., tail)`. |
+| 7 | Wire protocol | `VERSION` must equal 1; `VERSION=2` raises `ERR_FRAME_CORRUPT`. Parsed once before `MODE`. |
+| 8 | Interleaved logs | Test with kernel lines between required fields decodes successfully (no code change needed; already tolerant — the test locks the behaviour). |
+
+### Verification (round 2)
+
+```text
+$ make check-fast
+python3 -m compileall -q src tests            # exit 0
+PYTHONPATH=src pytest -q tests/unit
+............................                  [100%]
+28 passed
+```
+
+### New known limits
+
+- `_unknown_macros` enumeration is exponential in the number of distinct unknown
+  macros per conditional group; capped at 12 (`_UNKNOWN_CAP`) where the group
+  degrades to "undecidable" (conservative: no QNX-only report).
+- `_PROTOTYPE` is single-line only; a prototype split across lines is still
+  counted as executable.
+- `_logical_lines()` synthesizes text (no separator between spliced segments),
+  so a token split by a continuation is joined exactly as the compiler would.
+

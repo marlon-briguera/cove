@@ -43,6 +43,8 @@ def _corrupt(message: str, lines: list[str]) -> FrameError:
 def _fields(lines: list[str], tail: list[str]) -> dict[str, str]:
     if _START not in lines or _END not in lines:
         raise _corrupt("missing @@COVE_START@@/@@COVE_END@@ markers", tail)
+    if lines.count(_START) > 1:
+        raise _corrupt("nested or duplicate @@COVE_START@@ marker", tail)
     start = lines.index(_START)
     try:
         end = lines.index(_END, start + 1)
@@ -52,8 +54,12 @@ def _fields(lines: list[str], tail: list[str]) -> dict[str, str]:
     fields: dict[str, str] = {}
     for line in lines[start + 1 : end]:
         match = _FIELD.match(line)
-        if match:
-            fields[match.group(1)] = match.group(2)
+        if not match:
+            continue
+        name = match.group(1)
+        if name in fields:
+            raise _corrupt(f"duplicate frame field: {name}", tail)
+        fields[name] = match.group(2)
     missing = [name for name in _REQUIRED if name not in fields]
     if missing:
         raise _corrupt(f"missing frame field(s): {', '.join(missing)}", tail)
@@ -76,6 +82,10 @@ def extract_frame(raw_serial_text: str) -> FramePayload:
     lines = raw_serial_text.splitlines()
     fields = _fields(lines, lines)
 
+    version = _int_field(fields, "VERSION", lines)
+    if version != 1:
+        raise _corrupt(f"unsupported VERSION: {version}", lines)
+
     mode = fields["MODE"]
     if mode not in _MODES:
         raise _corrupt(f"MODE must be one of {_MODES}, got {mode!r}", lines)
@@ -91,7 +101,7 @@ def extract_frame(raw_serial_text: str) -> FramePayload:
         raise _corrupt(f"CRC32 mismatch: expected {expected}, got {actual}", lines)
 
     return FramePayload(
-        version=_int_field(fields, "VERSION", lines),
+        version=version,
         mode=mode,
         seq=_int_field(fields, "SEQ", lines),
         payload=payload,

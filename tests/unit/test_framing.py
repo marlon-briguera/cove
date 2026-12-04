@@ -121,3 +121,50 @@ def test_unsupported_mode_is_frame_corrupt() -> None:
         extract_frame(raw)
 
     assert excinfo.value.code == "ERR_FRAME_CORRUPT"
+
+
+def test_nested_start_marker_is_frame_corrupt() -> None:
+    raw = _frame(b"payload").replace(
+        "VERSION=1\n", "VERSION=1\n@@COVE_START@@\n", 1
+    )
+
+    with pytest.raises(FrameError) as excinfo:
+        extract_frame(raw)
+
+    assert excinfo.value.code == "ERR_FRAME_CORRUPT"
+
+
+def test_duplicate_required_field_is_frame_corrupt() -> None:
+    raw = _frame(b"payload").replace("MODE=gcov\n", "MODE=gcov\nMODE=pc\n")
+
+    with pytest.raises(FrameError) as excinfo:
+        extract_frame(raw)
+
+    assert excinfo.value.code == "ERR_FRAME_CORRUPT"
+
+
+def test_unsupported_version_is_frame_corrupt() -> None:
+    raw = _frame(b"payload", version=2)
+
+    with pytest.raises(FrameError) as excinfo:
+        extract_frame(raw)
+
+    assert excinfo.value.code == "ERR_FRAME_CORRUPT"
+
+
+def test_decodes_with_kernel_log_between_fields() -> None:
+    payload = b"interleaved"
+    raw = (
+        "@@COVE_START@@\n"
+        "VERSION=1\n"
+        "QNX Neutrino 8.0.0 x86_64\n"
+        "MODE=gcov\n"
+        "[0] boot ok\n"
+        "SEQ=3\n"
+        f"PAYLOAD_BASE64={base64.b64encode(payload).decode('ascii')}\n"
+        "Starting devc-ser8250\n"
+        f"CRC32={zlib.crc32(payload):08x}\n"
+        "@@COVE_END@@\n"
+    )
+
+    assert extract_frame(raw).payload == payload

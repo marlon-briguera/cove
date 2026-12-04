@@ -111,3 +111,73 @@ def test_elif_qnx_branch() -> None:
 def test_empty_source_has_no_lines() -> None:
     assert scan_qnx_only_lines("") == set()
     assert scan_executable_lines("") == set()
+
+
+def test_backslash_continued_directive_joins_lines() -> None:
+    source = """\
+#if defined(__QNX__) && \\
+    defined(__QNXNTO__)
+    qnx_only();
+#endif
+"""
+    assert scan_qnx_only_lines(source) == {3}
+    assert scan_executable_lines(source) == {3}
+
+
+def test_unsupported_preprocessor_tokens_make_condition_unknown() -> None:
+    source = """\
+#if defined(__QNX__) && ~defined(__QNXNTO__)
+    maybe();
+#endif
+#if defined(__QNX__) && '!'
+    maybe_again();
+#endif
+#if defined(__QNX__) && (defined(__QNXNTO__)
+    unbalanced();
+#endif
+"""
+    assert scan_qnx_only_lines(source) == set()
+
+
+def test_comment_markers_inside_literals_are_not_comments() -> None:
+    source = """\
+puts("/* not a comment");
+code_after();
+slash('//');
+more_code();
+"""
+    assert scan_executable_lines(source) == {1, 2, 3, 4}
+
+
+def test_comments_are_replaced_with_whitespace() -> None:
+    source = """\
+#ifdef/**/__QNX__
+    qnx_only();
+#endif
+"""
+    assert scan_qnx_only_lines(source) == {2}
+
+
+def test_function_prototypes_are_not_executable() -> None:
+    source = """\
+int helper(void);
+
+static void common(void)
+{
+    helper();
+}
+"""
+    assert scan_executable_lines(source) == {3, 5}
+
+
+def test_elif_after_exhaustive_branches_is_unreachable() -> None:
+    source = """\
+#if defined(A)
+    a_branch();
+#elif !defined(A)
+    not_a_branch();
+#elif defined(__QNX__)
+    qnx_branch();
+#endif
+"""
+    assert scan_qnx_only_lines(source) == set()
