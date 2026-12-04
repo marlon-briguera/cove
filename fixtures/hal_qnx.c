@@ -1,11 +1,11 @@
 /* Deterministic HAL fixture: one executable line per drift state per fixed run.
  *
- * Both harvests run this same sequence. The defensive early return in
- * hal_recover() is never taken but the lockfile expects it. On QNX the debug
- * trace runs though the lockfile expects it silent; the trace behind
- * COVE_FLAKY_SEED is never reached in a stable run, and setting the seed to 1
- * makes run 2 hit it too. Lockfile line 999 stands in for code deleted since
- * the last apply.
+ * Both harvests run this same sequence. The early returns are never taken
+ * and hal_spare() is never called, so the lockfile still expects line 39.
+ * On QNX the debug trace runs though the lockfile expects it silent; the
+ * trace behind COVE_FLAKY_SEED is never reached in a stable run, and setting
+ * the seed to 1 makes run 2 hit it too. Lockfile line 999 stands in for code
+ * deleted since the last apply.
  */
 #include <stdio.h>
 #include <stdlib.h>

@@ -1,6 +1,9 @@
 """Behaviour tests for the dual-harvest determinism gate and drift reconciler."""
 
+import errno
 from pathlib import Path
+
+import pytest
 
 from cove.models import DivergenceItem, FileLock, Harvest, Lockfile
 from cove.planner import reconcile
@@ -151,6 +154,7 @@ def test_reconcile_detects_all_four_drift_classes(tmp_path: Path) -> None:
     assert by_line[5].qnx_only is False
     assert by_line[11].qnx_only is True
     assert by_line[20].expected == 0 and by_line[20].observed == 1
+    assert by_line[20].qnx_only is False
     assert by_line[999].expected == 1 and by_line[999].observed is None
     assert by_line[999].source_text == ""
 
@@ -198,6 +202,131 @@ def test_file_summary_and_qnx_only_counts_are_exact(tmp_path: Path) -> None:
     assert result.qnx_only_hit == 3
     assert result.qnx_only_total == 4
     assert result.qnx_only_lock_hit == 3
+
+
+def test_covered_but_expected_zero_keeps_qnx_only_flag(tmp_path: Path) -> None:
+    root = _write_source(tmp_path, FILE, SOURCE)
+    observed = _harvest({FILE: {3: 1, 5: 1, 9: 1, 11: 1, 13: 1, 15: 1, 24: 1, 26: 1}})
+
+    result = reconcile(observed, observed, _lock({**PASS_HITS, 13: 0}), root)
+
+    (drift,) = [d for d in result.drifts if d.drift_class == "covered-but-expected-zero"]
+    assert drift.line == 13
+    assert drift.qnx_only is True
+
+
+def test_every_drift_row_reports_qnx_only_from_scan(tmp_path: Path) -> None:
+    root = _write_source(tmp_path, FILE, SOURCE)
+    observed = _harvest({FILE: {9: 1, 13: 1, 20: 1}})
+    expected = {9: 1, 11: 0, 13: 0, 15: 1, 20: 0, 999: 1}
+
+    result = reconcile(observed, observed, _lock(expected), root)
+
+    for drift in result.drifts:
+        assert drift.qnx_only is (drift.line in {9, 11, 13, 15})
+
+
+@pytest.mark.parametrize("hostile", ["../outside.c", "/etc/passwd", "src/../../outside.c"])
+def test_hostile_harvest_and_lock_paths_are_rejected(tmp_path: Path, hostile: str) -> None:
+    root = _write_source(tmp_path, FILE, SOURCE)
+    (tmp_path / "outside.c").write_text(SOURCE)
+    observed = _harvest({hostile: {3: 1}})
+    lock = Lockfile(
+        schema_version=1,
+        fixture_sha256="a" * 64,
+        files={hostile: FileLock(qnx_only_lines=(), expected={3: 1})},
+    )
+
+    with pytest.raises(ValueError):
+        reconcile(observed, observed, lock, root)
+
+
+def test_source_symlink_escaping_root_is_rejected(tmp_path: Path) -> None:
+    root = _write_source(tmp_path, FILE, SOURCE)
+    outside = tmp_path / "outside.c"
+    outside.write_text(SOURCE)
+    (root / "escape.c").symlink_to(outside)
+    observed = _harvest({"escape.c": {3: 1}})
+
+    with pytest.raises(ValueError):
+        reconcile(observed, observed, _lock({3: 1}, file="escape.c"), root)
+
+
+def test_new_source_file_absent_from_harvests_and_lock_is_still_scanned(tmp_path: Path) -> None:
+    root = _write_source(tmp_path, FILE, SOURCE)
+    _write_source(tmp_path, "src/added.c", NEW_SOURCE)
+    observed = _harvest({FILE: PASS_HITS})
+
+    result = reconcile(observed, observed, _lock({**PASS_HITS, 18: 0, 20: 0}), root)
+
+    added = [drift for drift in result.drifts if drift.file == "src/added.c"]
+    assert [(drift.drift_class, drift.line) for drift in added] == [
+        ("newly-uncovered", 3),
+        ("newly-uncovered", 5),
+        ("newly-uncovered", 15),
+        ("newly-uncovered", 17),
+        ("never-hit-qnx-only", 9),
+        ("never-hit-qnx-only", 11),
+    ]
+    assert all(drift.qnx_only is (drift.line in {9, 11}) for drift in added)
+
+
+def test_source_file_discovery_skips_infrastructure_dirs(tmp_path: Path) -> None:
+    root = _write_source(tmp_path, FILE, SOURCE)
+    for skipped in (".git", ".scratch", ".worktrees", "build", "out"):
+        _write_source(tmp_path, f"{skipped}/junk.c", NEW_SOURCE)
+    observed = _harvest({FILE: PASS_HITS})
+
+    result = reconcile(observed, observed, _lock({**PASS_HITS, 18: 0, 20: 0}), root)
+
+    assert {summary.file for summary in result.files} == {FILE}
+
+
+def test_explicit_source_files_replace_discovery(tmp_path: Path) -> None:
+    root = _write_source(tmp_path, FILE, SOURCE)
+    _write_source(tmp_path, "src/ignored.c", NEW_SOURCE)
+    observed = _harvest({FILE: PASS_HITS})
+
+    result = reconcile(
+        observed,
+        observed,
+        _lock({**PASS_HITS, 18: 0, 20: 0}),
+        root,
+        source_files=["src/hal.c"],
+    )
+
+    assert [summary.file for summary in result.files] == [FILE]
+
+
+def test_permission_error_while_reading_source_propagates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _write_source(tmp_path, FILE, SOURCE)
+    observed = _harvest({FILE: PASS_HITS})
+
+    def deny(self: Path, *args: object, **kwargs: object) -> str:
+        raise PermissionError(errno.EACCES, "denied", str(self))
+
+    monkeypatch.setattr(Path, "read_text", deny)
+
+    with pytest.raises(PermissionError):
+        reconcile(observed, observed, _lock(PASS_HITS), root)
+
+
+def test_io_error_while_reading_source_propagates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _write_source(tmp_path, FILE, SOURCE)
+    observed = _harvest({FILE: PASS_HITS})
+
+    def fail(self: Path, *args: object, **kwargs: object) -> str:
+        raise OSError(errno.EIO, "I/O error", str(self))
+
+    monkeypatch.setattr(Path, "read_text", fail)
+
+    with pytest.raises(OSError) as raised:
+        reconcile(observed, observed, _lock(PASS_HITS), root)
+    assert raised.value.errno == errno.EIO
 
 
 def test_file_filter_limits_drifts_and_totals(tmp_path: Path) -> None:

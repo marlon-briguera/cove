@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+from collections.abc import Iterable
 from pathlib import Path
 
 from cove.models import (
@@ -13,6 +15,9 @@ from cove.models import (
     PlanResult,
 )
 from cove.scanner import scan_executable_lines, scan_qnx_only_lines
+
+# Target-tree infrastructure that never holds project sources.
+_SKIP_DIRS = frozenset({".git", ".scratch", ".worktrees", "build", "out"})
 
 # Spec order for the diff table. Precedence is enforced by branch order below,
 # so a zero-hit QNX-only line is never also emitted as newly-uncovered.
@@ -46,6 +51,45 @@ def _source(physical: list[str], line: int) -> str:
     return physical[line - 1] if 0 < line <= len(physical) else ""
 
 
+def _relative(file: str) -> str:
+    """Normalize a harvest/lock key, rejecting absolute paths and ``..`` segments."""
+    path = Path(file)
+    if path.is_absolute() or ".." in path.parts:
+        raise ValueError(f"unsafe source path {file!r}: must be relative and free of '..'")
+    return path.as_posix()
+
+
+def _resolve(source_root: Path, file: str) -> Path:
+    """Resolve ``file`` inside ``source_root``; ValueError if it escapes."""
+    root = source_root.resolve()
+    resolved = (root / _relative(file)).resolve()
+    if not resolved.is_relative_to(root):
+        raise ValueError(f"source path {file!r} escapes source root {str(root)!r}")
+    return resolved
+
+
+def _discover(source_root: Path) -> list[str]:
+    """Relative POSIX paths of every ``*.c`` file under ``source_root``, sorted."""
+    root = source_root.resolve()
+    found: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(name for name in dirnames if name not in _SKIP_DIRS)
+        found.extend(
+            (Path(dirpath) / name).relative_to(root).as_posix()
+            for name in filenames
+            if name.endswith(".c")
+        )
+    return found
+
+
+def _read(resolved: Path) -> str | None:
+    """Source text, or None only when the file is gone from the target tree."""
+    try:
+        return resolved.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return None
+
+
 def reconcile(
     run1: Harvest,
     run2: Harvest,
@@ -54,6 +98,7 @@ def reconcile(
     demo_mode: bool = False,
     repro_command: str = "",
     file_filter: str | None = None,
+    source_files: Iterable[str] | None = None,
 ) -> PlanResult:
     """Gate on dual-harvest equality, then diff the stable harvest against ``lock``."""
     divergences = _divergences(run1, run2)
@@ -74,17 +119,21 @@ def reconcile(
             repro_command=repro_command,
         )
 
-    files = sorted(run1.lines.keys() | lock.files.keys())
+    candidates = (
+        _discover(source_root)
+        if source_files is None
+        else [_relative(file) for file in source_files]
+    )
+    # A file present in a harvest or the lock but absent on disk is stale, so it
+    # must stay in the list; normalizing every declared path also rejects hostile
+    # keys before any read.
+    declared = {_relative(file) for file in (*run1.lines, *lock.files)}
+    files = sorted({*candidates, *declared})
     drifts: list[DriftItem] = []
     summaries: list[FileSummary] = []
     qnx_hit = qnx_total = qnx_lock_hit = 0
     for file in files:
-        try:
-            text: str | None = (source_root / file).read_text(
-                encoding="utf-8", errors="replace"
-            )
-        except OSError:
-            text = None  # gone from the target tree: every lock entry is stale
+        text = _read(_resolve(source_root, file))
         executable = scan_executable_lines(text) if text is not None else set()
         qnx = scan_qnx_only_lines(text) if text is not None else set()
         physical = text.splitlines() if text is not None else []
@@ -102,24 +151,29 @@ def reconcile(
         file_drifts: list[DriftItem] = []
         for line in executable:
             hits = observed.get(line, 0)
-            if hits == 0 and line in qnx:
+            # qnx_only is a property of the line, not of the drift class.
+            is_qnx_only = line in qnx
+            if hits == 0 and is_qnx_only:
                 file_drifts.append(
                     DriftItem(
-                        "never-hit-qnx-only", file, line, expected.get(line), 0, True,
+                        "never-hit-qnx-only", file, line, expected.get(line), 0,
+                        is_qnx_only,
                         _source(physical, line),
                     )
                 )
             elif hits == 0 and (expected.get(line, 0) > 0 or file not in lock.files):
                 file_drifts.append(
                     DriftItem(
-                        "newly-uncovered", file, line, expected.get(line), 0, False,
+                        "newly-uncovered", file, line, expected.get(line), 0,
+                        is_qnx_only,
                         _source(physical, line),
                     )
                 )
             elif hits > 0 and expected.get(line) == 0:
                 file_drifts.append(
                     DriftItem(
-                        "covered-but-expected-zero", file, line, 0, hits, False,
+                        "covered-but-expected-zero", file, line, 0, hits,
+                        is_qnx_only,
                         _source(physical, line),
                     )
                 )
