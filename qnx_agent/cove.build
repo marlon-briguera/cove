@@ -1,0 +1,44 @@
+# cove.build - QNX 8.0 x86_64 IFS descriptor for Cove
+#
+# Host artifact paths come from ${COVE_BUILD}, exported by
+# scripts/build_ifs.sh. This file stays free of absolute host paths.
+#
+# The fixture binary is always installed as /proc/boot/hal_qnx whichever source
+# it was built from (fixtures/hal_qnx.c when T-003 has landed, else
+# qnx_agent/spike_fixture.c).
+
+[image=0x100000]
+[virtual=x86_64,multiboot] boot = {
+    startup-x86 -D8250..115200 -zz
+    PATH=/proc/boot:/bin:/usr/bin LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/lib/dll:/usr/lib/dll
+    [+keeplinked uid=0 gid=0 perms=0700] LDQNX=/proc/boot/ldqnx-64.so.2 CONFIG_PATH=/proc/boot:/system/etc procnto-smp-instr
+}
+
+[+script] startup-script = {
+    # 3f8/IRQ4 is COM1, which QEMU wires to -serial stdio.
+    [pri=100] devc-ser8250 -u1 3f8,4
+
+    # gcov must stay in RAM. Bare VAR=value lines export into the script env;
+    # `export` is not a command in a startup script.
+    GCOV_PREFIX=/dev/shmem
+    GCOV_PREFIX_STRIP=99
+
+    # Coverage collector: native pathname resource manager (resmgr_attach +
+    # dispatch_block) that also serves direct MsgSend clients on the same
+    # channel. Must be backgrounded: it serves forever, so a foreground entry
+    # would block the rest of the startup script.
+    [pri=50] /proc/boot/coverage_resmgr &
+
+    # Seeded fixture under the fixed test sequence. It polls for the collector,
+    # exercises open()/write() on /dev/coverage, then sends its harvest.
+    [pri=40] /proc/boot/hal_qnx
+}
+
+ldqnx-64.so.2
+libc.so.6
+libgcc_s.so.1
+libsecpol.so.1
+devc-ser8250
+coverage_resmgr=${COVE_BUILD}/coverage_resmgr
+hal_qnx=${COVE_BUILD}/hal_qnx.elf
+[prefix=/usr/lib type=link] ldqnx-64.so.2=/proc/boot/ldqnx-64.so.2
