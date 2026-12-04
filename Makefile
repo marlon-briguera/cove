@@ -29,8 +29,23 @@ check-full: check-fast
 	fi
 
 demo-smoke:
-	@mkdir -p out
-	@PYTHONPATH=src $(PYTHON) -m cove plan --demo --lock fixtures/coverage.lock --html $(REPORT_OUT)
+	@mkdir -p out .scratch
+	@out=$$(PYTHONPATH=src $(PYTHON) -m cove plan --demo --lock fixtures/coverage.lock --html $(REPORT_OUT)); \
+	status=$$?; \
+	printf '%s\n' "$$out"; \
+	if [ $$status -ne 1 ]; then echo "demo-smoke: FAIL seeded drift must exit 1, got $$status" >&2; exit 1; fi; \
+	for class in newly-uncovered covered-but-expected-zero stale never-hit-qnx-only; do \
+		printf '%s\n' "$$out" | grep -q "$$class" || \
+			{ echo "demo-smoke: FAIL missing drift class $$class" >&2; exit 1; }; \
+	done; \
+	unstable=$$(PYTHONPATH=src $(PYTHON) -m cove plan --demo --demo-unstable \
+		--lock fixtures/coverage.lock --html .scratch/demo-unstable.html); \
+	ustatus=$$?; \
+	printf '%s\n' "$$unstable"; \
+	if [ $$ustatus -ne 1 ]; then echo "demo-smoke: FAIL unstable must exit 1, got $$ustatus" >&2; exit 1; fi; \
+	printf '%s\n' "$$unstable" | grep -q UNSTABLE || \
+		{ echo "demo-smoke: FAIL unstable run did not print UNSTABLE" >&2; exit 1; }; \
+	echo "demo-smoke: OK — 4 drift classes + UNSTABLE, exit 1"
 
 build-ifs:
 	@./scripts/build_ifs.sh
