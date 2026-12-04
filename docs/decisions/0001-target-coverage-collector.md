@@ -95,10 +95,11 @@ The same `coverage_resmgr` binary also carries a TCP exporter
 `COVE_TCP_HOST` / `COVE_TCP_PORT`) emitting the identical
 `@@COVE_START@@ ... @@COVE_END@@` envelope. It resolves `libsocket.so.4` with
 `dlopen()` at run time instead of linking it, so the minimal image boots with
-no socket dependency (`ldd build/coverage_resmgr` shows only `libc` and
-`libgcc_s`). `tests/integration/test_ifs_build.py` rebuilds one image with
-`--transport tcp` and asserts the server selects TCP and fails closed (no frame
-silently leaks out over `/dev/ser1`) when no stack is present.
+no socket dependency (`ntox86_64-readelf -d build/coverage_resmgr` lists only
+`libc.so.6` and `libgcc_s.so.1`). `tests/integration/test_ifs_build.py`
+rebuilds one image with `--transport tcp` and asserts the server selects TCP
+and fails closed (no frame silently leaks out over `/dev/ser1`) when no stack
+is present.
 
 Bringing up a real TCP link is **not** part of this image. Measured under QEMU,
 `io-sock` starts and creates `/dev/socket`, but only after `slogger2` and a
