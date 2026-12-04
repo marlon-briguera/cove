@@ -13,6 +13,7 @@ from pathlib import Path
 
 from cove.demo import load_demo_harvests
 from cove.models import (
+    Harvest,
     PlanResult,
     _staging_dir,
     apply_lockfile,
@@ -21,6 +22,8 @@ from cove.models import (
 )
 from cove.planner import reconcile
 from cove.render import render_cli, render_html
+from cove.runner import RunnerError, run_qemu_harvest
+from cove.symbolizer import symbolize_frame
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "fixtures"
@@ -70,37 +73,108 @@ def _demo_result(
     )
 
 
+def _notes_beside(ifs: Path) -> Path | None:
+    """The fixture's .gcno, under the stable name scripts/build_ifs.sh installs."""
+    for candidate in (ifs.with_suffix(".gcno"), ifs.parent / "hal_qnx.gcno"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _companion_artifacts(ifs: Path) -> tuple[Path, ...]:
+    """Files a live boot reads or writes beside --ifs; --html must not clobber them."""
+    gcno = _notes_beside(ifs)
+    companions = [
+        ifs,
+        ifs.with_suffix(".gcno"),
+        ifs.parent / "hal_qnx.gcno",
+        ifs.parent / "hal_qnx.elf",
+        ifs.with_suffix(".elf"),
+    ]
+    if gcno is not None:
+        companions.append(gcno)
+    return tuple(companions)
+
+
+def _guard_html_destination(
+    html_path: Path, ifs: Path | None, lock_path: Path, file_filter: str | None
+) -> str | None:
+    """Reject a --html that would overwrite a plan input or a live companion."""
+    try:
+        destination = html_path.resolve()
+        guarded = [(lock_path, "--lock")]
+        if file_filter is not None:
+            guarded.append((Path(file_filter), "--file"))
+        if ifs is not None:
+            guarded += [(path, "--ifs artifacts") for path in _companion_artifacts(ifs)]
+        for path, label in guarded:
+            if destination == path.resolve():
+                return (
+                    f"--html {html_path} would overwrite {label} ({path}); "
+                    "pick another path"
+                )
+    except OSError as error:
+        return f"cannot resolve --html {html_path}: {error}"
+    return None
+
+
+def _live_harvests(args: argparse.Namespace) -> tuple[Harvest, Harvest]:
+    """Two consecutive live boots under the fixed sequence, symbolized twice."""
+    ifs = Path(args.ifs)
+    runs: list[Harvest] = []
+    for _ in range(2):
+        frame = run_qemu_harvest(
+            ifs,
+            transport=args.transport,
+            timeout=args.timeout,
+            debug_serial=args.debug_serial,
+        )
+        if frame.mode == "gcov":
+            gcno = _notes_beside(ifs)
+            if gcno is None:
+                raise ValueError(
+                    f"missing gcov notes for --ifs {ifs}: expected "
+                    f"{ifs.with_suffix('.gcno')} (run make build-ifs)"
+                )
+            runs.append(symbolize_frame(frame, mode="gcov", gcno=gcno, source_root=ROOT))
+            continue
+        elf = ifs.parent / "hal_qnx.elf"
+        if not elf.is_file():
+            raise ValueError(f"pc harvest needs the ELF binary {elf}")
+        runs.append(symbolize_frame(frame, mode="pc", elf=elf, source_root=ROOT))
+    return runs[0], runs[1]
+
+
 def _repro_command(args: argparse.Namespace, argv: list[str] | None) -> str:
     """Replay the effective plan args (flags, filter, paths) exactly as given."""
     tokens = ["plan", *(sys.argv[1:] if argv is None else argv[1:])]
     # A replay must name the same lock and report even when the caller relied on defaults.
-    for flag, value in (("--lock", args.lock), ("--html", args.html)):
+    effective = [("--lock", args.lock), ("--html", args.html)]
+    if args.ifs is not None:
+        # Live knobs are effective even at their defaults; a replay that omits
+        # them would silently replay a different run.
+        effective += [("--transport", args.transport), ("--timeout", str(args.timeout))]
+    for flag, value in effective:
         if not any(token == flag or token.startswith(f"{flag}=") for token in tokens):
-            tokens += [flag, value]
+            tokens += [flag, str(value)]
     return shlex.join(["python3", "-m", "cove", *tokens])
 
 
 def _plan(args: argparse.Namespace, argv: list[str] | None = None) -> int:
+    if args.ifs is not None and args.demo:
+        return _error("--ifs and --demo are mutually exclusive; pass exactly one")
+    html_path = Path(args.html)
+    lock_path = Path(args.lock)
+
     if args.ifs is not None:
-        # Live mode must fail closed: never fall through to the cached demo.
-        return _error(
-            f"--ifs is not wired yet (live QEMU runner lands in T-006); "
-            f"refusing to silently fall back to --demo for {args.ifs}"
-        )
+        return _live_plan(args, argv, html_path, lock_path)
+
     if not args.demo:
         return _error("plan needs --demo (cached QNX 8.0 fixture) or --ifs <path>")
 
-    html_path = Path(args.html)
-    lock_path = Path(args.lock)
-    try:
-        overwrites = html_path.resolve() == lock_path.resolve() or (
-            args.file is not None
-            and html_path.resolve() == Path(args.file).resolve()
-        )
-    except OSError as error:
-        return _error(f"cannot resolve --html {html_path}: {error}")
-    if overwrites:
-        return _error(f"--html {html_path} would overwrite a plan input; pick another path")
+    overwrite = _guard_html_destination(html_path, None, lock_path, args.file)
+    if overwrite is not None:
+        return _error(overwrite)
 
     repro = _repro_command(args, argv)
     try:
@@ -111,25 +185,148 @@ def _plan(args: argparse.Namespace, argv: list[str] | None = None) -> int:
     # Write first: a failed write must not print an HTML path or an Exit line.
     try:
         _atomic_write_text(html_path, render_html(result, lock_path=args.lock))
-    except OSError as error:
+    except (OSError, ValueError) as error:
         return _error(f"cannot write HTML report {html_path}: {error}")
     print(render_cli(result, report_path=str(html_path)), end="")
     return result.exit_code
 
 
-def _apply(args: argparse.Namespace) -> int:
-    if args.ifs is not None:
-        return _error(
-            f"--ifs is not wired yet (live QEMU runner lands in T-006); "
-            f"refusing to silently fall back to --demo for {args.ifs}"
+def _render_options(args: argparse.Namespace) -> dict[str, object]:
+    """Effective live knobs the generated report commands must replay."""
+    if args.ifs is None:
+        return {}
+    return {
+        "ifs": args.ifs,
+        "transport": args.transport,
+        "timeout": args.timeout,
+        "debug_serial": args.debug_serial,
+    }
+
+
+def _live_plan(
+    args: argparse.Namespace,
+    argv: list[str] | None,
+    html_path: Path,
+    lock_path: Path,
+) -> int:
+    """Fail closed on any runner/symbolizer fault; never replay --demo."""
+    overwrite = _guard_html_destination(
+        html_path, Path(args.ifs), lock_path, args.file
+    )
+    if overwrite is not None:
+        return _error(overwrite)
+
+    repro = _repro_command(args, argv)
+    try:
+        run1, run2 = _live_harvests(args)
+        result = reconcile(
+            run1,
+            run2,
+            load_lockfile(lock_path),
+            ROOT,
+            demo_mode=False,
+            repro_command=repro,
+            file_filter=args.file,
         )
+    except RunnerError as error:
+        _print_runner_error(error, args)
+        return 2
+    except (OSError, ValueError) as error:
+        return _error(f"cannot reconcile {args.lock}: {error}")
+
+    try:
+        _atomic_write_text(
+            html_path,
+            render_html(result, lock_path=args.lock, live=_render_options(args)),
+        )
+    except (OSError, ValueError) as error:
+        return _error(f"cannot write HTML report {html_path}: {error}")
+    print(render_cli(result, report_path=str(html_path)), end="")
+    return result.exit_code
+
+
+def _retry_command(args: argparse.Namespace, *, debug_serial: bool = False) -> str:
+    """A copy-pasteable replay of the effective live args, same subcommand."""
+    tokens = [args.command, f"--ifs={args.ifs}", f"--lock={args.lock}"]
+    html = getattr(args, "html", None)
+    if html is not None:
+        tokens.append(f"--html={html}")
+    file_filter = getattr(args, "file", None)
+    if file_filter is not None:
+        tokens.append(f"--file={file_filter}")
+    if args.transport is not None:
+        tokens.append(f"--transport={args.transport}")
+    if args.timeout is not None:
+        tokens.append(f"--timeout={args.timeout}")
+    if debug_serial or args.debug_serial:
+        tokens.append("--debug-serial")
+    return shlex.join(["python3", "-m", "cove", *tokens])
+
+
+def _print_runner_error(error: RunnerError, args: argparse.Namespace) -> None:
+    print(f"cove: error: {error.code}: {error.message}", file=sys.stderr)
+    for line in error.tail_lines:
+        print(f"  | {line}", file=sys.stderr)
+    if error.code == "ERR_QEMU_TIMEOUT" or error.timed_out:
+        # A deadline expiry's whole diagnostic is the echoed serial, so --debug-serial
+        # is forced on, whatever transport named the code (TCP says ERR_TCP_TRANSPORT).
+        print("  retry with serial echoed:", file=sys.stderr)
+        print(f"    {_retry_command(args, debug_serial=True)}", file=sys.stderr)
+        print(
+            "  no live target available? disclose the cached fixture instead:",
+            file=sys.stderr,
+        )
+        # Same subcommand, --lock and (for plan) --html, so the disclosed run is
+        # comparable to this one; apply has no --html.
+        tokens = [args.command, "--demo", f"--lock={args.lock}"]
+        if args.command == "plan":
+            tokens.append(f"--html={getattr(args, 'html', None) or 'out/report.html'}")
+        print(f"    {shlex.join(['python3', '-m', 'cove', *tokens])}", file=sys.stderr)
+    elif error.code in ("ERR_FRAME_CORRUPT", "ERR_TCP_TRANSPORT"):
+        print("  retry:", file=sys.stderr)
+        # The corrupt retry keeps whatever the caller asked for, so the replay is
+        # the same run again rather than a quieter or noisier one.
+        print(f"    {_retry_command(args)}", file=sys.stderr)
+
+
+def _apply(args: argparse.Namespace) -> int:
+    if args.ifs is not None and args.demo:
+        return _error("--ifs and --demo are mutually exclusive; pass exactly one")
+    lock_path = Path(args.lock)
+    if args.ifs is not None:
+        return _live_apply(args, lock_path)
     if not args.demo:
         return _error("apply needs --demo (cached QNX 8.0 fixture) or --ifs <path>")
-
-    lock_path = Path(args.lock)
     try:
         run1, run2 = load_demo_harvests(FIXTURES)
         result = reconcile(run1, run2, load_lockfile(lock_path), ROOT, demo_mode=True)
+    except (OSError, ValueError) as error:
+        return _error(f"cannot reconcile {args.lock}: {error}")
+    if result.verdict == "UNSTABLE":
+        print(
+            "cove: refusing to apply an untrusted plan (UNSTABLE); "
+            "both harvests must match before the baseline moves.",
+            file=sys.stderr,
+        )
+        return result.exit_code
+
+    try:
+        backup = apply_lockfile(run1, lock_path)
+    except (OSError, ValueError) as error:
+        return _error(f"cannot apply {args.lock}: {error}")
+    print(f"Applied dual harvest to {lock_path}")
+    print(f"Backup saved at {backup}")
+    return 0
+
+
+def _live_apply(args: argparse.Namespace, lock_path: Path) -> int:
+    """Promote a stable live harvest; a runner fault never moves the baseline."""
+    try:
+        run1, run2 = _live_harvests(args)
+        result = reconcile(run1, run2, load_lockfile(lock_path), ROOT, demo_mode=False)
+    except RunnerError as error:
+        _print_runner_error(error, args)
+        return 2
     except (OSError, ValueError) as error:
         return _error(f"cannot reconcile {args.lock}: {error}")
     if result.verdict == "UNSTABLE":
@@ -156,7 +353,7 @@ def _undo(args: argparse.Namespace) -> int:
         return _error(
             f"no backup at {args.lock}.bak; nothing to undo (run apply first)"
         )
-    except OSError as error:
+    except (OSError, ValueError) as error:
         return _error(f"cannot undo {args.lock}: {error}")
     print(f"Restored {args.lock} from backup")
     return 0
@@ -206,7 +403,7 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
 
     plan = commands.add_parser("plan", help="print a Terraform-style coverage plan")
-    plan.add_argument("--ifs", help="live QNX IFS boot image (wired in T-006)")
+    plan.add_argument("--ifs", help="live QNX IFS boot image")
     plan.add_argument("--lock", default=str(DEFAULT_LOCK), help="coverage.lock path")
     plan.add_argument("--html", default="out/report.html", help="HTML report output path")
     plan.add_argument("--file", help="limit the diff to one source file")
@@ -218,9 +415,12 @@ def _parser() -> argparse.ArgumentParser:
     plan.set_defaults(handler=_plan)
 
     apply = commands.add_parser("apply", help="promote the current harvest to the baseline")
-    apply.add_argument("--ifs", help="live QNX IFS boot image (wired in T-006)")
+    apply.add_argument("--ifs", help="live QNX IFS boot image")
     apply.add_argument("--demo", action="store_true")
     apply.add_argument("--lock", default=str(DEFAULT_LOCK), help="coverage.lock path")
+    apply.add_argument("--transport", choices=("ser1", "tcp"), default="ser1")
+    apply.add_argument("--timeout", type=int, default=15)
+    apply.add_argument("--debug-serial", action="store_true")
     apply.set_defaults(handler=_apply)
 
     undo = commands.add_parser("undo", help="restore coverage.lock from its .bak")

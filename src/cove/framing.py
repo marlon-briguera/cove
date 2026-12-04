@@ -36,6 +36,17 @@ class FrameError(Exception):
         self.tail_lines = tail_lines
 
 
+def split_lines(text: str) -> list[str]:
+    """Split serial text on ``\n``, dropping one optional trailing ``\r``.
+
+    A lone ``\r`` is payload, never a line break (unlike ``str.splitlines``).
+    """
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [line[:-1] if line.endswith("\r") else line for line in lines]
+
+
 def _corrupt(message: str, lines: list[str]) -> FrameError:
     return FrameError("ERR_FRAME_CORRUPT", message, tuple(lines[-TAIL_LINES:]))
 
@@ -84,7 +95,7 @@ def extract_frame(raw_serial_text: str) -> FramePayload:
     Raises `FrameError` with `code="ERR_FRAME_CORRUPT"` on missing markers,
     malformed fields, or a CRC32 mismatch, keeping the last 15 serial lines.
     """
-    lines = raw_serial_text.splitlines()
+    lines = split_lines(raw_serial_text)
     fields = _fields(lines, lines)
 
     version = _int_field(fields, "VERSION", lines)

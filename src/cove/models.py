@@ -97,16 +97,69 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _staging_dir(path: Path) -> Path:
-    """Temp files always stage under a ``.scratch/`` directory, never beside ``path``."""
-    parent = path.parent
+def _repo_root(path: Path, *, follow_target: bool = True) -> Path | None:
+    """The checkout root owning ``path``: nearest ancestor with a ``.git``.
+
+    ``path`` is resolved first so a caller-relative ``--ifs
+    cove-x86_64.ifs`` resolves against the caller's cwd, not the process's
+    idea of ``.``; invoking from ``build/`` then still finds the checkout above.
+    Resolution also collapses ``..``, so a relative path escaping the checkout
+    cannot match its ``.git`` through an unnormalized parent.
+
+    ``follow_target=False`` resolves only the parent: an output symlink stages in
+    the checkout holding the link (where ``os.replace`` lands), not its target's.
+    """
+    parent = path.resolve().parent if follow_target else path.parent.resolve()
     for candidate in (parent, *parent.parents):
         if (candidate / ".git").exists():
-            parent = candidate
-            break
-    scratch = parent / ".scratch"
-    scratch.mkdir(parents=True, exist_ok=True)
-    return scratch
+            return candidate
+    return None
+
+
+def _scratch_dir(checkout: Path, scratch: Path | None = None) -> Path:
+    """The checkout's validated ``.scratch/``, or a validated dir strictly inside it.
+
+    The one shared rule for every stager (models, runner, symbolizer): the
+    ``.scratch`` root may not be a symlink and must resolve to itself, an override
+    may not be a symlink and must resolve strictly inside the root. The checkout is
+    checked as given: no external probe, so the host temp dir is never consulted.
+    """
+    checkout = checkout.resolve()
+    root = checkout / ".scratch"
+    if root.is_symlink():
+        raise ValueError(f"staging dir {root} is a symlink outside {checkout}")
+    root.mkdir(parents=True, exist_ok=True)
+    if root.resolve() != root:
+        raise ValueError(f"staging dir {root} resolves outside {checkout}")
+    if scratch is None:
+        return root
+    candidate = Path(scratch)
+    if candidate.is_symlink():
+        raise ValueError(f"scratch dir {candidate} is a symlink outside {root}")
+    resolved = candidate.resolve()
+    if resolved == root or not resolved.is_relative_to(root):
+        raise ValueError(
+            f"scratch dir {candidate} is outside the checkout's .scratch/ ({root})"
+        )
+    resolved.mkdir(parents=True, exist_ok=True)
+    return resolved
+
+
+def _staging_dir(path: Path, *, require_repo: bool = False) -> Path:
+    """Temp files always stage under a validated ``.scratch/``, never beside ``path``.
+
+    ``require_repo`` is for live boots and host tools: a stray ``--ifs`` outside
+    any checkout must fail closed rather than grow a ``.scratch`` beside itself.
+    """
+    root = _repo_root(path, follow_target=require_repo)
+    if root is None:
+        if require_repo:
+            raise ValueError(
+                f"cannot stage {path}: no git checkout above it, refusing to "
+                "write temp files beside an external path"
+            )
+        root = path.parent.resolve()
+    return _scratch_dir(root)
 
 
 def _atomic_write(path: Path, data: str | bytes) -> None:

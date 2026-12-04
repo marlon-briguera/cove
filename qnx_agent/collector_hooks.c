@@ -122,6 +122,46 @@ int cove_selftest_pathname(void)
     return (w == (ssize_t)sizeof rec) ? 0 : -1;
 }
 
+/* Declared here so the destructor below can flush; defined after cove_connect(). */
+int cove_collect_gcov(int coid, uint32_t seq);
+int cove_collect_pc(int coid, uint32_t seq);
+/* Set by any explicit harvest so the exit hook never flushes twice. */
+static int g_collect_done;
+
+/*
+ * Auto-flush hook: a fixture that never calls the collector itself (the T-003
+ * candidate fixtures/hal_qnx.c is pure C and its line numbers are pinned by the
+ * lockfile, so it must stay untouched) still emits exactly one harvest on exit.
+ * spike_fixture.c calls cove_collect_gcov() itself, so g_collect_done stops a
+ * second frame. Both self-tests happen here because the destructor runs only
+ * after the linker has resolved the fixture's own main().
+ */
+__attribute__((destructor)) static void cove_autoflush(void)
+{
+    if (g_collect_done) return;
+
+    /* Connect first: cove_selftest_pathname() prints rc=0 only when the
+     * /dev/coverage resmgr is fully ready, so readiness must be established
+     * before the pathname probe runs, not after it. */
+    int coid = cove_connect();
+    if (coid < 0) {
+        printf("cove_autoflush: no resmgr\n");
+        fflush(stdout);
+        return;
+    }
+
+    int path_rc = cove_selftest_pathname();
+    printf("pathname selftest rc=%d\n", path_rc);
+    fflush(stdout);
+
+    int rc = cove_collect_gcov(coid, 1);
+    if (rc != 0) {
+        printf("cove_autoflush: flush failed rc=%d\n", rc);
+        fflush(stdout);
+    }
+    ConnectDetach(coid);
+}
+
 /* ---- gcov backend ----------------------------------------------------- */
 
 static int find_gcda(const char *dir, char *out, size_t outsz, int depth)
@@ -159,6 +199,7 @@ static int find_gcda(const char *dir, char *out, size_t outsz, int depth)
  */
 int cove_collect_gcov(int coid, uint32_t seq)
 {
+    g_collect_done = 1; /* an explicit harvest owns the one frame */
     /* Fail fast: a rejected prefix would make libgcov write outside
      * /dev/shmem, which the harvest must never do. */
     if (setenv("GCOV_PREFIX", COVE_GCOV_PREFIX, 1) != 0) return -1;
@@ -212,6 +253,9 @@ void __cyg_profile_func_exit(void *this_fn, void *call_site)
 
 int cove_collect_pc(int coid, uint32_t seq)
 {
+    /* An explicit PC harvest owns the one frame, exactly like the gcov path:
+     * without this the destructor would append a second gcov harvest. */
+    g_collect_done = 1;
     unsigned count = g_pc_count < COVE_PC_CAP ? g_pc_count : COVE_PC_CAP;
 
     for (unsigned i = 0; i < count; i++) {

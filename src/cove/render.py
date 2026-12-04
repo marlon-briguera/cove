@@ -197,11 +197,17 @@ def _divergence_table(divergences: tuple[DivergenceItem, ...]) -> str:
     )
 
 
-def render_html(result: PlanResult, lock_path: str | None = None) -> str:
+def render_html(
+    result: PlanResult,
+    lock_path: str | None = None,
+    live: dict[str, object] | None = None,
+) -> str:
     """One self-contained HTML5 report; every dynamic value is HTML-escaped.
 
     ``lock_path`` is the ``--lock`` the caller actually selected; it is
     shell-quoted before escaping so the copyable commands replay verbatim.
+    ``live`` carries the effective live options (``ifs``, ``transport``,
+    ``timeout``, ``debug_serial``) so a copyable command replays the same run.
     """
     verdict_class = f"verdict-{result.verdict.lower()}"
     lock = result.lock_sha256 or "not recorded"
@@ -239,8 +245,19 @@ def render_html(result: PlanResult, lock_path: str | None = None) -> str:
     if lock_path is None:
         lock_path = "fixtures/coverage.lock" if result.demo_mode else "coverage.lock"
     mode = ["--demo"] if result.demo_mode else []
+    # Every generated command must replay the run that produced this report.
+    plan_fields: list[str] = list(mode)
+    if not result.demo_mode and live:
+        if live.get("ifs") is not None:
+            plan_fields.append(f"--ifs={live['ifs']}")
+        if live.get("transport") is not None:
+            plan_fields.append(f"--transport={live['transport']}")
+        if live.get("timeout") is not None:
+            plan_fields.append(f"--timeout={live['timeout']}")
+        if live.get("debug_serial"):
+            plan_fields.append("--debug-serial")
     # "=" keeps a path like "-baseline.lock" a value, not a flag, after copying.
-    apply_command = shlex.join(["cove", "apply", *mode, f"--lock={lock_path}"])
+    apply_command = shlex.join(["cove", "apply", *plan_fields, f"--lock={lock_path}"])
     undo_command = shlex.join(["cove", "undo", f"--lock={lock_path}"])
     repro = result.repro_command or "(no reproduction command recorded)"
     blocks = [
@@ -269,7 +286,13 @@ def render_html(result: PlanResult, lock_path: str | None = None) -> str:
                 f"Plan only {summary.file}",
                 f"cmd-file-{index}",
                 shlex.join(
-                    ["cove", "plan", *mode, f"--lock={lock_path}", f"--file={summary.file}"]
+                    [
+                        "cove",
+                        "plan",
+                        *plan_fields,
+                        f"--lock={lock_path}",
+                        f"--file={summary.file}",
+                    ]
                 ),
                 "Narrows the drift diff to this file.",
             )

@@ -14,6 +14,7 @@ from cove.models import (
     Harvest,
     Lockfile,
     PlanResult,
+    _repo_root,
     _staging_dir,
     apply_lockfile,
     load_lockfile,
@@ -467,6 +468,40 @@ def test_staging_dir_for_repo_root_lockfile_uses_repo_scratch(tmp_path):
     assert staging.is_dir()
 
 
+def test_staging_dir_for_a_symlinked_output_uses_the_link_owning_checkout(tmp_path):
+    target_repo = tmp_path / "checkout-a"
+    link_repo = tmp_path / "checkout-b"
+    for repo in (target_repo, link_repo):
+        (repo / ".git").mkdir(parents=True)
+    (target_repo / "coverage.lock").write_text("{}", encoding="utf-8")
+    link = link_repo / "coverage.lock"
+    link.symlink_to(target_repo / "coverage.lock")
+
+    # os.replace lands on the link itself, so stage in B: .scratch in A would EXDEV.
+    assert _staging_dir(link) == link_repo / ".scratch"
+
+    # A live boot input follows the target instead, so an escaping link fails closed.
+    assert _staging_dir(link, require_repo=True) == target_repo / ".scratch"
+
+
+def test_staging_dir_finds_the_checkout_from_a_subdirectory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `cove plan --ifs cove-x86_64.ifs` run from inside build/ must find the
+    # checkout above it, not report "no git checkout above it".
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    build = repo / "build"
+    build.mkdir()
+    (build / "cove-x86_64.ifs").write_bytes(b"ifs")
+    monkeypatch.chdir(build)
+
+    staging = _staging_dir(Path("cove-x86_64.ifs"), require_repo=True)
+
+    assert staging == (repo / ".scratch").resolve()
+    assert staging.is_dir()
+
+
 def test_save_in_repo_root_leaves_no_temp_file_in_root(tmp_path):
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
@@ -498,3 +533,99 @@ def test_atomic_write_never_stages_beside_target_on_exdev(tmp_path, monkeypatch)
     assert list(repo.glob(".*.tmp")) == []
     assert not path.exists()
     assert list((repo / ".scratch").glob(".*.tmp")) == []
+
+
+def test_staging_dir_and_symbolizer_share_one_scratch_validator(tmp_path):
+    from cove import models, runner, symbolizer
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+
+    # One rule for every stager: no module reimplements the .scratch/ check.
+    assert runner._staging_dir is models._staging_dir
+    assert symbolizer._scratch_dir is models._scratch_dir
+    assert models._staging_dir(repo / "coverage.lock") == models._scratch_dir(repo)
+    assert symbolizer._checked_scratch(repo) == models._scratch_dir(repo)
+
+
+def test_a_nested_symlink_cannot_widen_the_scratch_root(tmp_path):
+    from cove.models import _scratch_dir
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".scratch").mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (repo / ".scratch" / "escape").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="outside"):
+        _scratch_dir(repo, repo / ".scratch" / "escape" / "nested")
+
+    assert not list(outside.iterdir()), "a symlink must never widen the staging root"
+
+
+def test_staging_dir_refuses_a_symlinked_scratch_that_escapes(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (repo / ".scratch").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="outside"):
+        _staging_dir(repo / "coverage.lock")
+
+    assert not list(outside.iterdir()), "a symlink must never widen the staging root"
+
+
+def test_staging_dir_under_the_host_temp_dir_is_still_the_checkouts_own_scratch(
+    tmp_path, monkeypatch
+):
+    # The checkout's own .scratch/ is the right place even under the host temp
+    # dir: resolution alone proves it, so the validator must not consult gettempdir.
+    fake_tmp = tmp_path / "faketmp"
+    fake_tmp.mkdir()
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("staging must not probe the host temp dir")
+
+    monkeypatch.setattr("cove.models.tempfile.gettempdir", forbidden)
+    repo = fake_tmp / "repo"
+    (repo / ".git").mkdir(parents=True)
+
+    staging = _staging_dir(repo / "coverage.lock")
+
+    assert staging == (repo / ".scratch").resolve()
+    assert staging.is_dir()
+
+
+def test_staging_dir_with_require_repo_refuses_an_external_input(tmp_path, monkeypatch):
+    # pytest's basetemp lives inside this checkout, so simulate a path with no
+    # checkout above it (the real /opt or /tmp case).
+    monkeypatch.setattr("cove.models._repo_root", lambda path, **kwargs: None)
+    outside = tmp_path / "external" / "cove.ifs"
+    outside.parent.mkdir()
+    outside.write_bytes(b"ifs")
+
+    with pytest.raises(ValueError, match="no git checkout"):
+        _staging_dir(outside, require_repo=True)
+
+    # Nothing may be created beside an external --ifs.
+    assert sorted(p.name for p in outside.parent.iterdir()) == ["cove.ifs"]
+
+
+def test_repo_root_does_not_match_through_unnormalized_dotdot(tmp_path, monkeypatch):
+    external = Path("/usr/bin/true")
+    if not external.is_file():
+        pytest.skip("needs a host executable outside any checkout")
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "build").mkdir()
+    monkeypatch.chdir(repo / "build")
+
+    escaping = Path(os.path.relpath(external, Path.cwd()))
+    assert ".." in escaping.parts
+
+    # A lexical walk passes through repo/build/.. (the checkout) and matches its
+    # .git, staging an external path inside this checkout. Resolution collapses
+    # the '..', so the escaped path has no checkout above it and fails closed.
+    assert _repo_root(escaping) is None

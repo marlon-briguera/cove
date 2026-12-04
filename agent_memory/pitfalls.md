@@ -159,3 +159,57 @@ Append-only log of non-obvious failures, environment gotchas, and verified worka
 - **Symptom:** `qcc` exits 129 (`You don't have a valid license for this product`) when invoked directly from an `agy` shell.
 - **Root Cause:** `agy` sets `HOME=/home/pancho/.agy-profiles/mbriguera`, whereas the QNX SDP 8.0 license lives under `/home/pancho/.qnx/`.
 - **Workaround:** Prefix QNX build/full-test commands with `HOME=/home/pancho` (e.g., `HOME=/home/pancho make check-full`). Never copy license files into the repo.
+
+## [qemu] Guest cwd ≠ repo: relative `-kernel` vanishes (2026-12-04)
+- **Symptom:** `cove plan --ifs build/cove-x86_64.ifs` printed
+  `qemu: could not open kernel file 'build/cove-x86_64.ifs': No such file or directory`
+  even though the IFS existed.
+- **Root Cause:** the runner spawns QEMU with `cwd=<repo>/.scratch` (scratch
+  discipline), so a relative `--ifs` resolves against `.scratch/`, not the repo.
+- **Workaround:** pass `str(ifs.resolve())` in argv, and resolve the `.gcno`
+  /`hal_qnx.elf` siblings from the same absolute path. Unit test
+  `test_child_runs_with_scratch_as_cwd_never_the_host_tmp` pins the cwd.
+
+## [qemu] `hostfwd` is the wrong direction for the TCP harvest (2026-12-04)
+- **Symptom:** `-netdev user,hostfwd=tcp:127.0.0.1:<rand>-:5005` failed with
+  `Could not set up host forwarding rule`; the guest TCP harvest looked broken.
+- **Root Cause:** `hostfwd` forwards *host -> guest*. The exporter runs in the
+  guest and dials `10.0.2.2:5005`, which slirp already maps to host loopback,
+  so the **host must listen on 5005** and no forward rule is needed (or legal).
+- **Workaround:** bind `127.0.0.1:5005` with `socket.create_server` (SO_REUSEADDR)
+  *before* spawning QEMU; pass only `-netdev user,id=cove -device virtio-net-pci,netdev=cove`
+  (the QNX `vtnet` driver binds to virtio-net, not the older `e1000` emulation).
+  Probe port availability with `socket.create_server`, not a bare `bind` — a
+  TIME_WAIT socket otherwise reads as "port busy" and skips the test.
+
+## [symbolizer] gcov needs the source text where `Source:` resolves (2026-12-04)
+- **Symptom:** `ntox86_64-gcov -t` printed only the four `0:Source:`/`Graph:`
+  annotation rows and `Lines executed:0.00% of 0`, so the harvest was empty,
+  and a direct `.gcno` run reported `stamp mismatch with notes file`.
+- **Root Cause:** gcov resolves the `.gcno`'s recorded `Source:../fixtures/hal_qnx.c`
+  against its own CWD; with no source file there it emits no line rows. The
+  stamp mismatch came from pairing an old `.gcda` with a rebuilt `.gcno`.
+- **Workaround:** copy each `.gcno`-recorded source into the staging dir at the
+  *same relative path* (`obj/fixtures/hal_qnx.c`), run gcov with `cwd=obj`, and
+  always take `.gcno`+`.gcda` from the same build. Parse `-t` stdout, never the
+  `.gcov` file.
+
+## [qnx] Fixture object must be `-O0`, agent stays `-O2` (2026-12-04)
+- **Symptom:** at `-O2` the live harvest reported `hal_trace` line 44 as
+  never-hit and inflated the drift set with a bogus newly-uncovered line.
+- **Root Cause:** `-O2` inlines `hal_post` (counts 2 -> 1) and folds
+  `hal_trace`/its call site, so the seeded per-line counts in
+  `fixtures/coverage.lock` cannot be reproduced; lines 24/32 stop being
+  instrumented at all.
+- **Workaround:** `FIXTURE_OPT ?= -O0` in `qnx_agent/Makefile`, applied only to
+  the fixture `.o`. At `-O0` the observed lines match the lock exactly except
+  the four seeded drift items (`39`, `55`, `999`, `57`).
+
+## [qnx] Fixture destructor needs a forward declaration (2026-12-04)
+- **Symptom:** `collector_hooks.c: implicit declaration of function
+  'cove_collect_gcov' [-Werror=implicit-function-declaration]`.
+- **Root Cause:** the `__attribute__((destructor))` hook sits above the
+  definition of `cove_collect_gcov`, and `-Werror` rejects the implicit decl.
+- **Workaround:** declare `int cove_collect_gcov(int, uint32_t);` and the static
+  flag above the destructor; set the flag at the top of the real function so an
+  explicit fixture flush suppresses the exit hook.
