@@ -249,6 +249,43 @@ qnx_call();
     assert scan_executable_lines(source) == {5}
 
 
+def test_function_like_macro_guard_is_unknown() -> None:
+    source = """\
+#if ENABLED(FEATURE)
+    opaque();
+#elif defined(__QNX__)
+    qnx_elif();
+#endif
+"""
+    assert scan_qnx_only_lines(source) == {4}
+    assert scan_executable_lines(source) == {2, 4}
+
+
+def test_blank_line_inside_trailing_block_comment_is_not_code() -> None:
+    source = """\
+#ifdef __QNX__
+qnx(); /*
+
+*/
+next();
+#endif
+"""
+    assert scan_qnx_only_lines(source) == {2, 5}
+    assert scan_executable_lines(source) == {2, 5}
+
+
+def test_prototype_split_after_return_type_is_not_code() -> None:
+    source = """\
+#ifdef __QNX__
+static int
+helper(void);
+qnx_call();
+#endif
+"""
+    assert scan_qnx_only_lines(source) == {4}
+    assert scan_executable_lines(source) == {4}
+
+
 def test_elif_after_exhaustive_branches_is_unreachable() -> None:
     source = """\
 #if defined(A)

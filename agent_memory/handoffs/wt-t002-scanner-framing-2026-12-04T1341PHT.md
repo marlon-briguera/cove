@@ -4,7 +4,8 @@
 - **Branch:** `wt/t002-scanner-framing`
 - **Date:** 2026-12-04T1341PHT
 - **Ticket:** `docs/tickets/T-002-preprocessor-and-frame-parser.md`
-- **Status:** review round 3 complete — all 7 CHANGES_REQUESTED edge-case findings fixed, awaiting re-review
+- **Status:** Sol 6.2 round 3 approved `framing.py`; the 3 final surgical
+  scanner findings are fixed and green, awaiting final sign-off
 
 ## Skills loaded
 
@@ -140,3 +141,34 @@ New limits (round 3): a declaration whose return type ends the first physical
 line (`static const char *\nname(void);`) is still executable, and enumeration
 is capped at 8 distinct unknown macros (3 values each) per conditional group.
 
+
+## Review round 4 — Sol 6.2 final 3 surgical scanner fixes
+
+`framing.py` approved as-is (round 3). TDD: 3 tests added first, all RED
+(crash `_ParseError: unbalanced parentheses`, `{2,3,4}` instead of `{4,5}`,
+`{2,3,4}` instead of `{5}`), then fixed.
+
+| # | Finding (`scanner.py` line) | Fix |
+|---|---|---|
+| 1 | 215 `#if ENABLED(FEATURE)` raised `_ParseError` | `_directive_tokens()` parses the token stream once on each platform before returning it; on `_ParseError` it returns `None`, so the branch is unknown and the following `#elif defined(__QNX__)` is still QNX-only. Detection is by parse, not pattern, so `defined(__QNX__) && ENABLED(F)` behaves the same and `(FEATURE)` stays a real constraint. |
+| 2 | 304 blank lines inside a trailing block comment | `_comment_only_lines()` now also adds a blank line when a block comment is open across it (`in_block` after stripping), so `qnx(); /*\n\n*/` no longer puts the blank line in either set. |
+| 3 | 314 prototype split after return type | New `_TYPE_FRAGMENT` matches a bare `static int`-style return-type line; `_prototype_lines()` joins it with the next line and proceeds through the same `;`-bounded scan, excluding the whole span from both sets. |
+
+### Verification (round 4)
+
+```text
+$ make check-fast
+python3 -m compileall -q src tests            # exit 0
+PYTHONPATH=src pytest -q tests/unit
+.........................................     [100%]
+41 passed
+```
+
+### New known limits (round 4)
+
+- The prototype split fix requires the return type to be a plain identifier
+  fragment (`static int`, `static char *`); a line ending in a keyword such as
+  `static const` alone is not treated as a return-type line.
+- Blank-line suppression inside a block comment relies on the physical line
+  being blank *and* the comment being open; a blank line that closes the
+  comment on a later line is still handled by the normal comment stripping.

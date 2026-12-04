@@ -27,6 +27,11 @@ _PROTOTYPE_START = re.compile(
     r"^(?!(?:return|if|else|for|while|do|switch|case|goto|sizeof|break|continue)\b)"
     r"(?:[A-Za-z_]\w*[\s*]+)+[A-Za-z_]\w*\s*\([^;{}]*$"
 )
+# A prototype may break after its return type: `static int` / `helper(void);`.
+_TYPE_FRAGMENT = re.compile(
+    r"^(?!(?:return|if|else|for|while|do|switch|case|goto|sizeof|break|continue)\b)"
+    r"(?:[A-Za-z_]\w*[\s*]+)+[A-Za-z_]\w*[\s*]*$"
+)
 # How many physical lines a single prototype may run on.
 _PROTOTYPE_LOOKAHEAD = 8
 # Unknown macros are enumerated exhaustively over {undefined, 0, nonzero}; past
@@ -146,7 +151,17 @@ def _directive_tokens(directive: str, expression: str) -> list[str] | None:
         name = expression.split()[0] if expression.split() else ""
         tokens = ["defined", name]
         return ["!", *tokens] if directive in {"ifndef", "elifndef"} else tokens
-    return _tokenize(expression)
+    tokens = _tokenize(expression)
+    if tokens is None:
+        return None
+    # A function-like macro call such as `ENABLED(FEATURE)` is unsupported, so
+    # the condition is unknown rather than a constraint on later branches.
+    try:
+        for platform in _PLATFORMS:
+            _Expression(tokens, platform).parse({})
+    except _ParseError:
+        return None
+    return tokens
 
 
 def _unknown_macros(expressions: list[list[str]]) -> list[str]:
@@ -301,7 +316,8 @@ def _comment_only_lines(physical: list[str]) -> set[int]:
     in_block = False
     for number, line in enumerate(physical, 1):
         code, in_block = _strip_comments(line, in_block)
-        if line.strip() and not code.strip():
+        # Blank lines inside an open block comment are part of that comment.
+        if not code.strip() and (line.strip() or in_block):
             only.add(number)
     return only
 
@@ -311,10 +327,14 @@ def _prototype_lines(logical: list[tuple[int, int, str]]) -> set[int]:
     covered: set[int] = set()
     for index, (start, _, text) in enumerate(logical):
         stripped = text.strip()
-        if start in covered or not _PROTOTYPE_START.match(stripped):
+        if start in covered:
             continue
-        end = index
-        joined = stripped
+        if _PROTOTYPE_START.match(stripped):
+            joined, end = stripped, index
+        elif _TYPE_FRAGMENT.match(stripped) and index + 1 < len(logical):
+            joined, end = stripped + " " + logical[index + 1][2].strip(), index + 1
+        else:
+            continue
         while (
             end + 1 < len(logical)
             and end - index < _PROTOTYPE_LOOKAHEAD
