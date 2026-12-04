@@ -185,7 +185,7 @@ def _plan(args: argparse.Namespace, argv: list[str] | None = None) -> int:
     # Write first: a failed write must not print an HTML path or an Exit line.
     try:
         _atomic_write_text(html_path, render_html(result, lock_path=args.lock))
-    except OSError as error:
+    except (OSError, ValueError) as error:
         return _error(f"cannot write HTML report {html_path}: {error}")
     print(render_cli(result, report_path=str(html_path)), end="")
     return result.exit_code
@@ -239,7 +239,7 @@ def _live_plan(
             html_path,
             render_html(result, lock_path=args.lock, live=_render_options(args)),
         )
-    except OSError as error:
+    except (OSError, ValueError) as error:
         return _error(f"cannot write HTML report {html_path}: {error}")
     print(render_cli(result, report_path=str(html_path)), end="")
     return result.exit_code
@@ -353,7 +353,7 @@ def _undo(args: argparse.Namespace) -> int:
         return _error(
             f"no backup at {args.lock}.bak; nothing to undo (run apply first)"
         )
-    except OSError as error:
+    except (OSError, ValueError) as error:
         return _error(f"cannot undo {args.lock}: {error}")
     print(f"Restored {args.lock} from backup")
     return 0

@@ -8,6 +8,7 @@ import json
 import os
 import socket
 import subprocess
+import sys
 import time
 import zlib
 from pathlib import Path
@@ -1043,34 +1044,28 @@ def test_missing_stdout_still_reaps_the_child_and_closes_the_listener(
     ifs = tmp_path / "cove.ifs"
     ifs.write_bytes(b"ifs")
     _require_free_guest_port()
+    seen: dict[str, subprocess.Popen[bytes]] = {}
 
-    class _NoStdout:
-        stdout = None
-        returncode = None
+    def spawn(*args: object, **kwargs: object) -> subprocess.Popen[bytes]:
+        # A real child, but with no stdout pipe: acquisition asserts on the
+        # missing handle, and cleanup must still terminate, wait and close.
+        seen["proc"] = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return seen["proc"]
 
-        def __init__(self) -> None:
-            self.reaped = False
-
-        def poll(self) -> int | None:
-            return 0 if self.reaped else None
-
-        def terminate(self) -> None:
-            self.reaped = True
-
-        def kill(self) -> None:
-            self.reaped = True
-
-        def wait(self, timeout: float | None = None) -> int:
-            self.reaped = True
-            return 0
-
-    fake = _NoStdout()
-    monkeypatch.setattr(runner, "_spawn", lambda *a, **k: fake)
+    monkeypatch.setattr(runner, "_spawn", spawn)
 
     with pytest.raises(AssertionError):
         run_qemu_harvest(ifs, qemu="/bin/true", transport="tcp", timeout=1)
 
-    assert fake.reaped, "the child must be reaped even when stdout is missing"
+    proc = seen["proc"]
+    assert proc.stdout is None
+    assert proc.returncode is not None, "the child must be waited, not just signalled"
+    with pytest.raises(ProcessLookupError):
+        os.kill(proc.pid, 0)
     probe = socket.create_server(("127.0.0.1", runner.GUEST_TCP_PORT))
     probe.close()
 
@@ -1118,3 +1113,138 @@ def test_tcp_drain_does_not_hang_when_a_grandchild_holds_the_pipe(
 
     assert result.payload == b"adcg-tcp"
     assert elapsed < 6 + 2, f"drain blocked for {elapsed:.1f}s"
+
+
+def test_serial_teardown_drains_with_fds_above_selects_limit(
+    tmp_path: Path,
+) -> None:
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    qemu = _write_serial(tmp_path, _frame(b"high-fd", seq=7))
+
+    # select() dies with "filedescriptor out of range" above FD_SETSIZE (1024).
+    # Hold enough descriptors that the child's pipe is allocated above it.
+    held: list[int] = []
+    try:
+        while True:
+            fd = os.open(os.devnull, os.O_RDONLY)
+            held.append(fd)
+            if fd > 1100:
+                break
+            if len(held) > 4096:
+                pytest.skip("cannot raise a file descriptor above FD_SETSIZE")
+        frame = run_qemu_harvest(ifs, qemu=qemu, timeout=5)
+    finally:
+        for fd in held:
+            os.close(fd)
+
+    assert frame.payload == b"high-fd"
+    assert frame.seq == 7
+
+
+def test_tcp_eof_before_the_deadline_stays_corrupt_when_teardown_crosses_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    _require_free_guest_port()
+    qemu = _fake_qemu(
+        tmp_path,
+        "import socket, time\n"
+        "s = socket.create_connection(('127.0.0.1', "
+        f"{runner.GUEST_TCP_PORT}), timeout=4)\n"
+        "s.sendall(b'@@COVE_START@@\\nVERSION=1\\nMODE=gcov\\n')\n"
+        "s.close()\n"
+        "time.sleep(60)\n",
+    )
+
+    # The guest closes mid-frame in time; teardown is what crosses the deadline.
+    # EOF must stay authoritative, not be relabelled by the later crossing.
+    real_accept = runner._accept_frame
+    closed = {"early": False}
+    base = time.monotonic()
+    real_monotonic = time.monotonic
+
+    def accept(*args: object, **kwargs: object) -> object:
+        attempt = real_accept(*args, **kwargs)  # type: ignore[arg-type]
+        closed["early"] = True
+        return attempt
+
+    def crossed_clock() -> float:
+        if closed["early"]:
+            return base + 3600
+        return real_monotonic()
+
+    monkeypatch.setattr(runner, "_accept_frame", accept)
+    monkeypatch.setattr(runner.time, "monotonic", crossed_clock)
+
+    with pytest.raises(RunnerError) as excinfo:
+        run_qemu_harvest(ifs, qemu=qemu, transport="tcp", timeout=1)
+
+    assert excinfo.value.code == ERR_FRAME_CORRUPT
+    assert excinfo.value.timed_out is False
+
+
+def test_qemu_path_resolves_a_caller_relative_executable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    binary = tmp_path / "bin" / "qemu-system-x86_64"
+    binary.parent.mkdir()
+    binary.write_bytes(b"#!/bin/sh\n")
+    binary.chmod(0o755)
+
+    assert runner._qemu_path("bin/qemu-system-x86_64", None) == str(binary.resolve())
+
+
+def test_qemu_path_resolves_a_bare_name_on_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    binary = tmp_path / "bin" / "qemu-system-x86_64"
+    binary.parent.mkdir()
+    binary.write_bytes(b"#!/bin/sh\n")
+    binary.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{binary.parent}{os.pathsep}{os.environ['PATH']}")
+
+    assert runner._qemu_path(None, None) == str(binary.resolve())
+
+
+def test_qemu_path_absolutizes_a_relative_path_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    binary = tmp_path / "bin" / "qemu-system-x86_64"
+    binary.parent.mkdir()
+    binary.write_bytes(b"#!/bin/sh\n")
+    binary.chmod(0o755)
+
+    # An explicit search_path and a bare override are both caller-relative.
+    assert runner._qemu_path(None, "bin") == str(binary.resolve())
+    assert runner._qemu_path("qemu-system-x86_64", "bin") == str(binary.resolve())
+    monkeypatch.setenv("PATH", f"bin{os.pathsep}{os.environ['PATH']}")
+    assert runner._qemu_path(None, None) == str(binary.resolve())
+
+
+def test_spawn_with_a_relative_search_path_survives_cwd_scratch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    ifs = repo / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    bin_dir = repo / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "serial.txt").write_text(_frame(b"relative-path"), encoding="utf-8")
+    script = bin_dir / "qemu-system-x86_64"
+    script.write_text(
+        "#!/usr/bin/env python3\n"
+        "from pathlib import Path\n"
+        "print((Path(__file__).resolve().parent / 'serial.txt').read_text(), end='')\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    monkeypatch.chdir(repo)
+
+    frame = run_qemu_harvest(ifs, qemu=None, search_path="bin", timeout=5)
+
+    assert frame.payload == b"relative-path"

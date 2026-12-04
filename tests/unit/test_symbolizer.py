@@ -307,6 +307,54 @@ def test_pc_harvest_keeps_a_bare_command_looking_up_path(
     assert harvest.lines == {"fixtures/hal.c": {3: 1, 9: 1}}
 
 
+def test_bare_override_resolves_through_a_relative_path_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = _repo(tmp_path)
+    source = target / "fixtures" / "hal.c"
+    elf = tmp_path / "hal.elf"
+    elf.write_bytes(b"\x7fELF")
+    # The tool runs with cwd=.scratch/, so a relative PATH entry ('bin') must be
+    # made absolute before the spawn, in both discovery and explicit override.
+    bin_dir = target / "bin"
+    bin_dir.mkdir()
+    _tool(
+        bin_dir,
+        "ntox86_64-gcov",
+        f"printf '%s\\n' '-:    0:Source:{source}'\n"
+        "printf '%s\\n' '        1:    1:line 1'\n",
+    )
+    _tool(
+        bin_dir,
+        "fake-addr2line",
+        f"printf 'hal_post\\n{source}:3\\n'\n"
+        f"printf 'hal_recover\\n{source}:9\\n'\n",
+    )
+    gcno = target / "fixtures" / "hal.gcno"
+    gcno.write_bytes(_gcno_bytes(target / "qnx_agent"))
+    monkeypatch.chdir(target)
+    monkeypatch.setenv("PATH", f"bin{os.pathsep}{os.environ['PATH']}")
+
+    # Automatic lookup (override None) must survive cwd=.scratch/.
+    assert symbolizer._tool("ntox86_64-gcov", None) == str(
+        (bin_dir / "ntox86_64-gcov").resolve()
+    )
+    assert symbolize_frame(
+        _frame(), mode="gcov", gcno=gcno, source_root=target
+    ).lines
+
+    # An explicit bare override is a PATH lookup too, and must run.
+    harvest = symbolize_frame(
+        _frame(mode="pc"),
+        mode="pc",
+        elf=elf,
+        source_root=target,
+        addr2line="fake-addr2line",
+    )
+
+    assert harvest.lines == {"fixtures/hal.c": {3: 1, 9: 1}}
+
+
 def test_staging_rejects_a_scratch_dir_outside_the_repo(tmp_path: Path) -> None:
     target = _repo(tmp_path)
     gcno = target / "fixtures" / "hal.gcno"

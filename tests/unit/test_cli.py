@@ -962,3 +962,66 @@ def test_generated_report_commands_replay_through_the_cli_parser(
     for element_id in (i for i in ids if i.startswith("cmd-file-")):
         parsed = shlex.split(_commands(text, element_id))
         assert parsed[1] == "plan" and any(t.startswith("--file=") for t in parsed)
+
+
+# ---- a symlinked .scratch/ is a staging rejection, not a traceback ----
+
+
+def _symlinked_scratch_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (repo / ".scratch").symlink_to(outside, target_is_directory=True)
+    return repo
+
+
+def test_demo_plan_rejects_a_symlinked_scratch_with_exit_two(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _symlinked_scratch_repo(tmp_path)
+
+    code = main(
+        ["plan", "--demo", "--lock", str(LOCK), "--html", str(repo / "report.html")]
+    )
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "symlink" in captured.err
+    assert "Traceback" not in captured.err
+    assert not (repo / "report.html").exists()
+
+
+def test_live_plan_rejects_a_symlinked_scratch_with_exit_two(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _symlinked_scratch_repo(tmp_path)
+    ifs = _ifs(tmp_path)
+    _patch_live(monkeypatch)
+
+    code = main(
+        ["plan", "--ifs", str(ifs), "--lock", str(LOCK), "--html", str(repo / "r.html")]
+    )
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "symlink" in captured.err
+    assert "Traceback" not in captured.err
+    assert not (repo / "r.html").exists()
+
+
+def test_undo_rejects_a_symlinked_scratch_with_exit_two(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _symlinked_scratch_repo(tmp_path)
+    lock = _copy_lock(repo)
+    lock.with_name("coverage.lock.bak").write_bytes(LOCK.read_bytes())
+    before = lock.read_bytes()
+
+    code = main(["undo", "--lock", str(lock)])
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "symlink" in captured.err
+    assert "Traceback" not in captured.err
+    assert lock.read_bytes() == before

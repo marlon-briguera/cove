@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import codecs
 import os
-import select
 import selectors
 import shutil
 import socket
@@ -17,6 +16,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NamedTuple
 
 from cove.framing import FrameError, FramePayload, extract_frame, split_lines
 from cove.models import _staging_dir
@@ -61,14 +61,25 @@ def _tail(text: str) -> tuple[str, ...]:
 
 
 def _qemu_path(qemu: str | None, search_path: str | None) -> str:
+    """Resolve the executable against the caller's cwd, before cwd=.scratch/.
+
+    ``shutil.which`` can return a path relative to a relative ``PATH`` entry, so
+    the result is made absolute: the child runs with cwd=.scratch/ and would
+    otherwise look for ``bin/qemu`` inside the staging dir.
+    """
+    if qemu is not None and os.sep not in os.fspath(qemu):
+        found = shutil.which(os.fspath(qemu), path=search_path)
+        if found is None:
+            raise ValueError(f"qemu-system-x86_64 not found: {qemu}")
+        return os.path.abspath(found)
     if qemu is not None:
         if not Path(qemu).is_file():
             raise ValueError(f"qemu-system-x86_64 not found: {qemu}")
-        return str(qemu)
+        return str(Path(qemu).resolve())
     found = shutil.which("qemu-system-x86_64", path=search_path)
     if found is None:
         raise ValueError("qemu-system-x86_64 not found on PATH")
-    return found
+    return os.path.abspath(found)
 
 
 def _argv(qemu: str, ifs: Path, *, net: bool = False) -> list[str]:
@@ -273,11 +284,13 @@ def _drain(
     chunks: list[bytes] = []
     total = 0
     deadline = time.monotonic() + budget
+    # selectors scales past FD_SETSIZE: select() raises ValueError on fd >= 1024.
+    selector = selectors.DefaultSelector()
     try:
+        selector.register(fd, selectors.EVENT_READ)
         while total < limit:
             remaining = max(deadline - time.monotonic(), 0.0)
-            readable, _, _ = select.select([fd], [], [], remaining)
-            if not readable:
+            if not selector.select(remaining):
                 break
             try:
                 chunk = os.read(fd, min(65536, limit - total))
@@ -291,8 +304,18 @@ def _drain(
             chunks.append(chunk)
             total += len(chunk)
     finally:
+        selector.close()
         proc.stdout.close()
     return b"".join(chunks)
+
+
+class _FrameAttempt(NamedTuple):
+    """What one host connection produced, with EOF and deadline kept distinct."""
+
+    text: str | None
+    transport_error: OSError | None
+    partial: str
+    eof: bool  # the guest closed the connection before the deadline
 
 
 def _accept_frame(
@@ -301,14 +324,12 @@ def _accept_frame(
     deadline: float,
     debug_serial: bool,
     decoder: codecs.IncrementalDecoder,
-) -> tuple[str | None, OSError | None, str]:
+) -> _FrameAttempt:
     """One host-side connection carrying one frame.
 
-    Returns ``(frame_text, None, "")`` for a complete frame, ``(None, error, "")``
-    when the socket failed, ``(None, None, partial)`` when the guest closed the
-    connection mid-frame, and ``(None, None, "")`` on deadline expiry / no
-    connection. Serial is drained at the same time so a full pipe cannot stall
-    the guest before it connects.
+    Returns a complete frame, a transport error, a partial frame closed early
+    (``eof``), or nothing yet (deadline expiry). Serial is drained at the same
+    time so a full pipe cannot stall the guest before it connects.
     """
     selector = selectors.DefaultSelector()
     connection: socket.socket | None = None
@@ -320,13 +341,13 @@ def _accept_frame(
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                return None, None, ""
+                return _FrameAttempt(None, None, "", False)
             for key, _ in selector.select(remaining):
                 if key.data == "listen":
                     try:
                         connection, _ = listener.accept()
                     except OSError as error:
-                        return None, error, ""
+                        return _FrameAttempt(None, error, "", False)
                     # One guest connection per boot: stop accepting immediately.
                     selector.unregister(listener)
                     # Nonblocking so a slow guest cannot outlive the deadline.
@@ -340,18 +361,24 @@ def _accept_frame(
                         # Spurious readiness: the socket stays registered.
                         break
                     except OSError as error:
-                        return None, error, ""
+                        return _FrameAttempt(None, error, "", False)
                     selector.unregister(connection)
                     if not chunk:
                         # A clean close is not a transport fault; partial bytes are
                         # incomplete framing and get reported as such. A final
                         # unterminated @@COVE_END@@ is a whole line at EOF.
                         if _end_line(data, eof=True):
-                            return data.decode("utf-8", "replace"), None, ""
-                        return None, None, data.decode("utf-8", "replace")
+                            return _FrameAttempt(
+                                data.decode("utf-8", "replace"), None, "", True
+                            )
+                        return _FrameAttempt(
+                            None, None, data.decode("utf-8", "replace"), True
+                        )
                     data += chunk
                     if _end_line(data):
-                        return data.decode("utf-8", "replace"), None, ""
+                        return _FrameAttempt(
+                            data.decode("utf-8", "replace"), None, "", True
+                        )
                     selector.register(connection, selectors.EVENT_READ, "client")
                     break
                 if key.data != "serial":  # pragma: no cover - no other tags exist
@@ -394,7 +421,7 @@ def _tcp_harvest(
         try:
             assert proc.stdout is not None
             reader = _SerialReader(proc.stdout.fileno())
-            frame_text, transport_error, partial = _accept_frame(
+            attempt = _accept_frame(
                 listener, reader, deadline, debug_serial, decoder
             )
             # Capture expiry before shutdown, so a slow SIGTERM grace cannot turn
@@ -409,17 +436,19 @@ def _tcp_harvest(
         listener.close()
 
     tail = _tail(serial_text)
-    if frame_text is None:
-        if transport_error is not None:
+    if attempt.text is None:
+        if attempt.transport_error is not None:
             detail = (
                 f"tcp transport failed on 127.0.0.1:{GUEST_TCP_PORT}: "
-                f"{transport_error!r} (no fallback to /dev/ser1)"
+                f"{attempt.transport_error!r} (no fallback to /dev/ser1)"
             )
             raise RunnerError(ERR_TCP_TRANSPORT, detail, tail)
-        if not expired and partial:
-            # The guest closed mid-frame: framing was cut short, not the socket.
+        if attempt.eof and attempt.partial:
+            # The guest closed mid-frame before the deadline. That is framing,
+            # even if teardown later crosses the deadline; EOF and expiry are
+            # separate facts and the early one is authoritative.
             try:
-                extract_frame(partial)
+                extract_frame(attempt.partial)
             except FrameError as error:
                 raise RunnerError(ERR_FRAME_CORRUPT, error.message, tail) from None
             raise RunnerError(
@@ -427,6 +456,9 @@ def _tcp_harvest(
                 "tcp connection closed before @@COVE_END@@",
                 tail,
             )
+        # A clean close with no bytes is not a deadline expiry, even if shutdown
+        # happens to end past the deadline.
+        expired = expired and not attempt.eof
         detail = (
             f"tcp harvest on 127.0.0.1:{GUEST_TCP_PORT} received no frame "
             f"within {timeout:g}s (no fallback to /dev/ser1)"
@@ -436,7 +468,7 @@ def _tcp_harvest(
         )
         raise RunnerError(ERR_TCP_TRANSPORT, detail, tail, timed_out=expired)
     try:
-        return extract_frame(frame_text)
+        return extract_frame(attempt.text)
     except FrameError as error:
         # The serial tail is the diagnostic, not the TCP payload it mirrors.
         raise RunnerError(ERR_FRAME_CORRUPT, error.message, tail) from None

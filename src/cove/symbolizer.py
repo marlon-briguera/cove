@@ -37,13 +37,17 @@ _TOOL_TIMEOUT_S = 60
 
 
 def find_tool(name: str, *, sdp: Path = QNX_SDP) -> str | None:
-    """Locate a QNX host tool on ``PATH`` or in the SDP's ``host/*/*/usr/bin``."""
+    """Locate a QNX host tool on ``PATH`` or in the SDP's ``host/*/*/usr/bin``.
+
+    The result is absolute: host tools run with cwd=.scratch/, so a relative
+    ``PATH`` entry such as ``bin`` would otherwise resolve inside the staging dir.
+    """
     found = shutil.which(name)
     if found is not None:
-        return found
+        return os.path.abspath(found)
     for candidate in sorted(sdp.glob("/".join(_HOST_GLOB) + f"/{name}")):
         if candidate.is_file():
-            return str(candidate)
+            return os.path.abspath(candidate)
     return None
 
 
@@ -51,11 +55,14 @@ def _tool(name: str, override: str | Path | None) -> str:
     if override is not None:
         # A host tool runs with cwd=.scratch/, so a caller-relative path such as
         # ``./fake-addr2line`` or ``bin/tool`` must be resolved against the
-        # caller's cwd here. A bare name keeps PATH lookup semantics.
+        # caller's cwd here. A bare name is a PATH lookup, made absolute.
         text = os.fspath(override)
-        if os.sep in text and not Path(text).is_absolute():
-            return str(Path(text).resolve())
-        return text
+        if os.sep in text:
+            return os.path.abspath(text)
+        found = shutil.which(text)
+        if found is not None:
+            return os.path.abspath(found)
+        return text  # let execvp report the missing tool
     found = find_tool(name)
     if found is None:
         raise ValueError(
