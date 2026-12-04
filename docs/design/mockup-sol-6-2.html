@@ -1,0 +1,802 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>Cove · Coverage drift report</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230f172a'/%3E%3Cpath fill='%2393c5fd' d='M10 4H27V9H12A3 3 0 0 0 9 12V20A3 3 0 0 0 12 23H17L21 19H27V24H23L19 28H10A6 6 0 0 1 4 22V10A6 6 0 0 1 10 4Z'/%3E%3C/svg%3E">
+  <script>
+    try {
+      const theme = localStorage.getItem("cove-theme");
+      if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+    } catch {
+      // The system preference still works when storage is unavailable.
+    }
+  </script>
+  <style>
+    :root {
+      color-scheme: light dark;
+      /* Analogous blues for interaction and measurement, separate from verdict colors. */
+      --canvas: light-dark(#f8fafc, #0b1120);
+      --paper: light-dark(#fff, #1e293b);
+      --slate: light-dark(#e2e8f0, #334155);
+      --rule: light-dark(#cbd5e1, #485970);
+      --ink: light-dark(#0f172a, #f1f5f9);
+      --secondary: light-dark(#334155, #cbd5e1);
+      --muted: light-dark(#475569, #a4b5cc);
+      --blue: light-dark(#1d4ed8, #93c5fd);
+      --blue-hover: light-dark(#1e40af, #bfdbfe);
+      --blue-tint: light-dark(#eff6ff, #203955);
+      --on-blue: light-dark(#fff, #0b1120);
+      --selection: light-dark(#bfdbfe, #274975);
+      --indigo: light-dark(#3730a3, #a5b4fc);
+      --green: light-dark(#15803d, #86efac);
+      --green-tint: light-dark(#f0fdf4, #102c23);
+      --green-rule: light-dark(#86c99c, #487659);
+      --ochre: light-dark(#854d0e, #fcd68a);
+      --ochre-tint: light-dark(#fefce8, #352715);
+      --red: light-dark(#b91c1c, #fda4af);
+      --red-tint: light-dark(#fef2f2, #3d202e);
+      --red-rule: light-dark(#e8aaaa, #945667);
+      --mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    }
+
+    :root[data-theme="light"] { color-scheme: light; }
+    :root[data-theme="dark"] { color-scheme: dark; }
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--canvas);
+      font: 1rem/1.5 system-ui, sans-serif;
+    }
+
+    h1, h2, h3, p, figure, dl, dd { margin: 0; }
+    h1 { font-size: 1.65rem; line-height: 1.2; letter-spacing: -.025em; }
+    h2 { font-size: 1.125rem; line-height: 1.3; letter-spacing: -.015em; }
+    h3 { font-size: .9375rem; line-height: 1.4; }
+    code, .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+    code, .wrap { overflow-wrap: anywhere; }
+    .small { font-size: .875rem; color: var(--muted); }
+    .number { font-variant-numeric: tabular-nums; }
+    .shell { width: min(100% - 3rem, 75rem); margin-inline: auto; }
+    button, summary { cursor: pointer; }
+    button {
+      min-height: 2.5rem;
+      padding: .375rem .75rem;
+      border: 1px solid var(--muted);
+      border-radius: .375rem;
+      background: var(--paper);
+      color: var(--secondary);
+      font: 650 .875rem/1.4 system-ui, sans-serif;
+    }
+
+    button:hover:not(:disabled) { background: var(--blue-tint); color: var(--blue); }
+    button[aria-pressed="true"] { background: var(--blue); border-color: var(--blue); color: var(--on-blue); }
+    button[aria-pressed="true"]:hover:not(:disabled) { background: var(--blue-hover); border-color: var(--blue-hover); color: var(--on-blue); }
+    button:disabled { cursor: default; border-style: dashed; }
+    :focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
+    ::selection { color: var(--ink); background: var(--selection); }
+    .visually-hidden {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+
+    .skip {
+      position: absolute;
+      z-index: 1;
+      inset: .5rem auto auto .5rem;
+      padding: .625rem;
+      color: var(--blue);
+      background: var(--paper);
+      transform: translateY(-150%);
+    }
+
+    .skip:focus { transform: none; }
+    .topbar { background: var(--paper); border-bottom: 1px solid var(--rule); }
+    .topbar > .shell {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: .75rem 1.5rem;
+      padding-block: .75rem;
+    }
+
+    .brand, .brand-lockup { display: flex; align-items: center; gap: .625rem; }
+    .brand-name { font-size: 1.25rem; font-weight: 750; line-height: 1.2; letter-spacing: -.02em; }
+    .brand-target { padding-inline-start: .75rem; border-inline-start: 1px solid var(--rule); }
+    .mark { display: block; width: 2rem; height: 2rem; color: var(--blue); }
+
+    .topbar-controls, .theme-controls, .preview, .preview-controls, .filters, .toolbar, .legend {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: .5rem;
+    }
+
+    .topbar-controls { gap: .75rem 1.5rem; }
+    .preview { gap: .5rem .875rem; }
+    .theme-controls, .preview-controls { gap: .25rem; }
+    .theme-controls button[aria-pressed="true"] { text-decoration: underline; text-underline-offset: .2em; }
+    .preview-controls button { font-family: var(--mono); font-size: .8125rem; }
+    .preview-controls #demo-toggle { margin-inline-start: .375rem; }
+    .demo {
+      padding-block: 1rem;
+      border-bottom: 2px solid var(--ochre);
+      background: var(--ochre-tint);
+      color: var(--ochre);
+    }
+
+    .demo code { font-size: .875rem; }
+    .demo .toolbar { margin-top: .375rem; }
+    main { padding-block: 1.65rem 3rem; }
+    .page-title { margin-bottom: .8rem; }
+    .hero {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 1.25rem 2rem;
+      padding: 1.375rem 1.5rem;
+      border: 1px solid var(--red-rule);
+      border-radius: .875rem;
+      background: var(--red-tint);
+    }
+
+    .hero[data-state="PASS"] { background: var(--green-tint); border-color: var(--green-rule); }
+    .hero[data-state="PASS"] .verdict { color: var(--green); }
+    .hero[data-state="UNSTABLE"] { border-color: var(--red); }
+    .hero-head { display: flex; align-items: center; gap: .75rem; }
+    .verdict {
+      display: inline-flex;
+      align-items: center;
+      gap: .5rem;
+      color: var(--red);
+      font: 750 1rem/1.4 var(--mono);
+    }
+
+    .checkmark {
+      display: inline-block;
+      width: .53rem;
+      height: .85rem;
+      margin-inline: .25rem;
+      border: solid currentColor;
+      border-width: 0 2px 2px 0;
+      transform: rotate(45deg) translateY(-2px);
+    }
+
+    .exit {
+      border: 1px solid currentColor;
+      border-radius: 100vw;
+      padding: .125rem .5rem;
+      font-size: .8125rem;
+      font-weight: 650;
+    }
+
+    .hero h2 { margin-top: .45rem; font-size: 2rem; line-height: 1.15; letter-spacing: -.032em; }
+    .hero p { margin-top: .375rem; color: var(--secondary); }
+    .proof { flex: 0 1 auto; }
+    .proof dt { margin-bottom: .375rem; font-weight: 650; }
+    .proof dd {
+      padding: .5rem .75rem;
+      border: 1px solid var(--rule);
+      border-radius: .375rem;
+      background: var(--paper);
+      color: var(--secondary);
+      font-size: .875rem;
+    }
+
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: .75rem;
+      margin-block: .75rem 1.5rem;
+    }
+
+    .metric, .panel {
+      min-width: 0;
+      background: var(--paper);
+      border: 1px solid var(--rule);
+      border-radius: .75rem;
+    }
+
+    .metric { padding: .9rem 1.05rem; }
+    .metric dt { color: var(--muted); font-size: .875rem; font-weight: 650; }
+    .metric-value {
+      margin-block: .275rem .125rem;
+      font-weight: 750;
+      font-size: 1.375rem;
+      line-height: 1.25;
+      letter-spacing: -.025em;
+    }
+
+    .metric-value code { font-size: .9375rem; letter-spacing: 0; }
+    .metric dd:last-child { font-size: .8125rem; color: var(--muted); }
+    .metric .negative { color: var(--red); font-weight: 650; }
+    .panel + .panel { margin-top: 1.25rem; }
+    .section-head { padding: 1rem 1.125rem; }
+    .section-head h2 + p { margin-top: .25rem; }
+    .spread { justify-content: space-between; }
+    .legend { color: var(--muted); font-size: .8125rem; gap: .4rem 1rem; }
+    .key { display: inline-flex; align-items: center; gap: .375rem; }
+    .swatch { width: .75rem; height: .75rem; background: var(--indigo); border: 1px solid var(--indigo); }
+    .swatch.total { background: var(--slate); border-color: var(--muted); }
+    .chart {
+      display: grid;
+      grid-template-columns: minmax(13rem, 1fr) minmax(0, 2.1fr) minmax(6.5rem, auto);
+      align-items: center;
+      gap: .625rem 1rem;
+      padding: 0 1.125rem 1rem;
+      font-size: .875rem;
+    }
+
+    .chart-axis {
+      grid-column: 2;
+      position: relative;
+      height: 1.25rem;
+      font: .8125rem/1.25 var(--mono);
+      color: var(--muted);
+    }
+
+    .chart-axis span { position: absolute; inset-inline-start: var(--tick); transform: translateX(-50%); }
+    .chart-axis span:first-child { transform: none; }
+    .chart-axis span:last-child { transform: translateX(-100%); }
+    .chart-file { grid-column: 1; }
+    .chart-track {
+      grid-column: 2;
+      position: relative;
+      display: flex;
+      align-items: center;
+      height: 1.5rem;
+      border-inline-start: 2px solid var(--muted);
+      background-image: linear-gradient(to right, transparent calc(100% - 1px), var(--rule) 0);
+      background-size: 25% 100%;
+    }
+
+    .chart-total {
+      height: .875rem;
+      background: var(--slate);
+      outline: 1px solid var(--muted);
+      outline-offset: -1px;
+    }
+
+    .chart-covered { position: absolute; height: .875rem; background: var(--indigo); }
+    .chart-value { grid-column: 3; text-align: end; white-space: nowrap; }
+    .filters { padding: 0 1.125rem .875rem; }
+    .filters button { border-radius: 100vw; }
+    .file-head {
+      padding: .75rem 1.125rem;
+      border-top: 1px solid var(--rule);
+      background: var(--canvas);
+    }
+
+    .file-head h3 { overflow-wrap: anywhere; }
+    .file-head .toolbar { gap: .4rem .75rem; }
+    .table-scroll { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: .875rem; }
+    caption { padding: .75rem 1.125rem; text-align: start; font-weight: 650; }
+    th, td { padding: .5rem .75rem; border-top: 1px solid var(--slate); text-align: start; vertical-align: top; }
+    thead th { color: var(--secondary); background: var(--slate); white-space: nowrap; }
+    tbody th { font-weight: 500; }
+    th:first-child, td:first-child { padding-inline-start: 1.125rem; }
+    th:last-child, td:last-child { padding-inline-end: 1.125rem; }
+    table .number { text-align: end; }
+    .source-table .line { width: 4.375rem; color: var(--muted); }
+    .source-table .source { font-size: .8125rem; white-space: pre; }
+    .source-table .flagged .source { font-weight: 650; }
+    .source-table .kind { min-width: 14rem; }
+    .directive { color: var(--indigo); font-weight: 650; }
+    .context { color: var(--muted); }
+    .flagged { background: var(--tone-bg); }
+    .missed { --tone: var(--red); --tone-bg: var(--red-tint); }
+    .extra { --tone: var(--green); --tone-bg: var(--green-tint); }
+    .stale { --tone: var(--ochre); --tone-bg: var(--ochre-tint); }
+    .badge { color: var(--tone); font-weight: 700; }
+    .badge code { margin-inline-end: .375rem; }
+    .observation { padding: 0 1.125rem 1rem; color: var(--secondary); font-size: .875rem; }
+    #evidence[inert] { pointer-events: none; opacity: .45; }
+    .divergence { border-color: var(--red-rule); }
+    .divergence tbody th { overflow-wrap: anywhere; }
+    .unchanged { border-top: 1px solid var(--rule); }
+    .unchanged summary { min-height: 2.5rem; padding: .8rem 1.125rem; font-weight: 650; }
+    .unchanged summary:hover { color: var(--blue); }
+    .unchanged ul { margin: 0; padding: 0 1.125rem .75rem; list-style: none; }
+    .unchanged li { padding-block: .5rem; border-top: 1px solid var(--slate); }
+    .command {
+      display: grid;
+      grid-template-columns: minmax(9rem, .55fr) minmax(0, 2fr) auto;
+      align-items: center;
+      gap: .5rem 1rem;
+      padding: .75rem 1.125rem;
+      border-top: 1px solid var(--slate);
+    }
+
+    .command span { display: block; }
+    .command code {
+      min-width: 0;
+      padding: .5rem .625rem;
+      border-radius: .375rem;
+      color: var(--secondary);
+      background: var(--canvas);
+      font-size: .875rem;
+    }
+
+    .copy { min-inline-size: 5.15rem; }
+    .copy[data-result="success"] { color: var(--green); border-color: var(--green); }
+    .copy[data-result="manual"] { color: var(--ochre); border-color: var(--ochre); }
+
+    @media (max-width: 52rem) {
+      .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .chart { grid-template-columns: minmax(11.5rem, 1.25fr) minmax(0, 1.5fr) auto; }
+      .command { grid-template-columns: minmax(0, 1fr) auto; }
+      .command div { grid-column: 1 / -1; }
+    }
+
+    @media (max-width: 36rem) {
+      .shell { width: calc(100% - 1.5rem); }
+      .hero { padding: 1rem; }
+      .hero h2 { font-size: 1.625rem; }
+      .metric { padding: .75rem; }
+      .mark { width: 1.5rem; height: 1.5rem; }
+      .chart { grid-template-columns: minmax(0, 1fr) auto; gap: .375rem .75rem; }
+      .chart-axis, .chart-track { grid-column: 1; }
+      .chart-file { grid-column: 1 / -1; margin-top: .375rem; }
+      .chart-value { grid-column: 2; }
+      .source-table .line { width: auto; }
+    }
+
+    @media (forced-colors: active) {
+      .chart-total { outline-color: CanvasText; }
+      .chart-covered, .swatch { forced-color-adjust: none; background: Highlight; }
+      .swatch.total { background: Canvas; border-color: CanvasText; }
+      button[aria-pressed="true"] { border: 2px solid Highlight; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#report">Skip to report</a>
+  <div id="demo-banner" class="demo" hidden>
+    <div class="shell">
+      <strong>DEMO MODE: CACHED QNX 8.0 FIXTURE</strong>
+      <div class="toolbar spread">
+        <code id="demo-command">python3 -m cove plan --demo --lock fixtures/coverage.lock --html out/report.html</code>
+        <button type="button" class="copy" data-copy="demo-command" aria-label="Copy demo command">Copy</button>
+      </div>
+    </div>
+  </div>
+  <header class="topbar">
+    <div class="shell">
+      <div class="brand">
+        <span class="brand-lockup">
+          <svg class="mark" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true" focusable="false">
+            <path d="M10 4H27V9H12A3 3 0 0 0 9 12V20A3 3 0 0 0 12 23H17L21 19H27V24H23L19 28H10A6 6 0 0 1 4 22V10A6 6 0 0 1 10 4Z"/>
+          </svg>
+          <span class="brand-name">Cove</span>
+        </span>
+        <span class="brand-target small">QNX 8.0 · x86_64</span>
+      </div>
+      <div class="topbar-controls">
+        <div class="theme-controls" id="theme-controls" role="group" aria-label="Color theme" hidden>
+          <button type="button" data-theme="light" aria-pressed="false">Light</button>
+          <button type="button" data-theme="dark" aria-pressed="false">Dark</button>
+        </div>
+        <div class="preview" role="group" aria-labelledby="preview-label">
+          <span id="preview-label" class="small">Mockup state preview</span>
+          <div class="preview-controls">
+            <button type="button" data-state="DRIFT" aria-pressed="true">DRIFT</button>
+            <button type="button" data-state="UNSTABLE" aria-pressed="false">UNSTABLE</button>
+            <button type="button" data-state="PASS" aria-pressed="false">PASS</button>
+            <button type="button" id="demo-toggle" aria-pressed="false" aria-controls="demo-banner">Demo banner</button>
+          </div>
+          <span id="demo-from-url" class="small" hidden>Demo enabled by URL</span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="shell" id="report" tabindex="-1">
+    <h1 class="page-title">Coverage drift report</h1>
+    <section class="hero" id="hero" data-state="DRIFT" aria-labelledby="headline">
+      <div>
+        <div class="hero-head">
+          <span class="verdict"><span id="checkmark" class="checkmark" aria-hidden="true" hidden></span><span id="verdict">[DRIFT]</span></span>
+          <span class="exit mono" id="exit">Exit 1</span>
+        </div>
+        <h2 id="headline">QNX-only coverage <span class="number">84.0%</span></h2>
+        <p id="headline-detail">−6.0 pp vs lock · 4 drift items</p>
+      </div>
+      <dl class="proof">
+        <dt class="small" id="proof-label">Dual harvest matched</dt>
+        <dd id="proof-value" class="mono">Run 1: 142 hits == Run 2: 142 hits</dd>
+      </dl>
+    </section>
+
+    <dl class="metrics" aria-label="Coverage summary">
+      <div class="metric">
+        <dt>QNX-only hit</dt>
+        <dd class="metric-value number" id="metric-coverage">42/50 lines</dd>
+        <dd id="metric-delta" class="negative">−3 lines vs lock</dd>
+      </div>
+      <div class="metric">
+        <dt>Drift items</dt>
+        <dd class="metric-value number" id="metric-drift">4 total</dd>
+        <dd id="metric-drift-detail">1 never-hit QNX-only</dd>
+      </div>
+      <div class="metric">
+        <dt>Dual-harvest status</dt>
+        <dd class="metric-value mono" id="metric-harvest">MATCHED</dd>
+        <dd id="metric-hits" class="mono">142 == 142 hits</dd>
+      </div>
+      <div class="metric">
+        <dt>Lockfile baseline</dt>
+        <dd class="metric-value"><code>coverage.lock</code></dd>
+        <dd class="mono">SHA-256: 9f3a…c21e</dd>
+      </div>
+    </dl>
+
+    <figure class="panel" id="coverage-chart">
+      <figcaption class="section-head toolbar spread">
+        <h2>QNX-only coverage by file</h2>
+        <div class="legend" aria-hidden="true">
+          <span class="key"><span class="swatch"></span>Covered</span>
+          <span class="key"><span class="swatch total"></span>Total</span>
+        </div>
+      </figcaption>
+      <div class="chart" id="chart-rows">
+        <div class="chart-axis" aria-hidden="true">
+          <span style="--tick:0%">0</span>
+          <span style="--tick:25%">6</span>
+          <span style="--tick:50%">12</span>
+          <span style="--tick:75%">18</span>
+          <span style="--tick:100%">24</span>
+        </div>
+      </div>
+    </figure>
+
+    <section class="panel divergence" id="divergence" aria-labelledby="divergence-title" hidden>
+      <div class="section-head">
+        <h2 id="divergence-title">Harvest divergence</h2>
+        <p class="small">1 line differs between the two runs.</p>
+      </div>
+      <table>
+        <thead>
+          <tr><th scope="col">Source line</th><th scope="col" class="number">Run 1</th><th scope="col" class="number">Run 2</th></tr>
+        </thead>
+        <tbody>
+          <tr><th scope="row"><code>fixtures/hal_qnx.c:88</code></th><td class="number mono">2 hits</td><td class="number mono">1 hit</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="panel" aria-labelledby="inspector-title">
+      <div class="section-head">
+        <h2 id="inspector-title">Source drift inspector</h2>
+        <p id="inspector-note" class="small">Expected hits come from <code>coverage.lock</code>. Observed hits come from the matched runs.</p>
+      </div>
+      <div id="evidence">
+        <div class="filters" role="group" aria-label="Filter by drift class">
+          <button type="button" data-filter="all" aria-pressed="true" aria-controls="source-rows">All (4)</button>
+          <button type="button" data-filter="!" aria-pressed="false" aria-controls="source-rows">Never-hit QNX-only (!) (1)</button>
+          <button type="button" data-filter="-" aria-pressed="false" aria-controls="source-rows">Newly uncovered (-) (1)</button>
+          <button type="button" data-filter="+" aria-pressed="false" aria-controls="source-rows">Covered-but-expected-zero (+) (1)</button>
+          <button type="button" data-filter="~" aria-pressed="false" aria-controls="source-rows">Stale (~) (1)</button>
+        </div>
+        <div class="file-head toolbar spread">
+          <h3><code>fixtures/hal_qnx.c</code></h3>
+          <div class="toolbar">
+            <code class="small" id="file-command">cove plan --file fixtures/hal_qnx.c</code>
+            <button type="button" class="copy" data-copy="file-command" aria-label="Copy plan command for fixtures/hal_qnx.c">Copy</button>
+          </div>
+        </div>
+        <div class="table-scroll" role="region" tabindex="0" aria-label="Source diff for fixtures/hal_qnx.c">
+          <table class="source-table">
+            <thead>
+              <tr>
+                <th scope="col">Line</th>
+                <th scope="col">Source</th>
+                <th scope="col" class="number">Expected</th>
+                <th scope="col" class="number">Observed</th>
+                <th scope="col" class="kind">Drift class</th>
+              </tr>
+            </thead>
+            <tbody id="source-rows"></tbody>
+          </table>
+        </div>
+      </div>
+      <details class="unchanged" id="unchanged" hidden>
+        <summary>Unchanged files (3)</summary>
+        <ul id="unchanged-files"></ul>
+      </details>
+    </section>
+
+    <section class="panel" aria-labelledby="commands-title">
+      <div class="section-head">
+        <h2 id="commands-title">CLI actions</h2>
+      </div>
+      <div class="command">
+        <div><strong>Reproduce the report</strong></div>
+        <code id="repro-command">cove plan --ifs build/cove-x86_64.ifs --lock fixtures/coverage.lock --html out/report.html</code>
+        <button type="button" class="copy" data-copy="repro-command" aria-label="Copy reproduction command">Copy</button>
+      </div>
+      <div class="command">
+        <div>
+          <strong>Update the lockfile</strong>
+          <span class="small" id="apply-hint">Backs up the current lockfile before updating it.</span>
+        </div>
+        <code id="apply-command">cove apply --lock fixtures/coverage.lock</code>
+        <button type="button" class="copy" data-copy="apply-command" aria-label="Copy apply command">Copy</button>
+      </div>
+      <div class="command">
+        <div>
+          <strong>Restore the lockfile</strong>
+          <span class="small">Restores <code>coverage.lock.bak</code>.</span>
+        </div>
+        <code id="undo-command">cove undo --lock fixtures/coverage.lock</code>
+        <button type="button" class="copy" data-copy="undo-command" aria-label="Copy undo command">Copy</button>
+      </div>
+    </section>
+    <noscript><p class="observation">Enable JavaScript to switch previews, inspect source drift, and copy commands.</p></noscript>
+  </main>
+  <div id="announcement" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <script>
+    "use strict";
+
+    const byId = (id) => document.getElementById(id);
+    const setText = (id, value) => { byId(id).textContent = value; };
+    const stateButtons = document.querySelectorAll(".preview-controls [data-state]");
+    const filterButtons = document.querySelectorAll("[data-filter]");
+    const sourceRows = byId("source-rows");
+    const chartRows = byId("chart-rows");
+    const unchangedFiles = byId("unchanged-files");
+    const evidence = byId("evidence");
+    const unchanged = byId("unchanged");
+    const demoToggle = byId("demo-toggle");
+    const demoFromUrl = new URLSearchParams(location.search).get("demo") === "1";
+    const livePlan = byId("repro-command").textContent;
+    const files = [
+      { path: "fixtures/hal_qnx.c", total: 24, drift: 20, pass: 21 },
+      { path: "qnx_agent/coverage_resmgr.c", total: 16, drift: 14, pass: 15 },
+      { path: "fixtures/ipc_watchdog.c", total: 10, drift: 8, pass: 9 },
+    ];
+    const classes = {
+      "!": { label: "Never-hit QNX-only", tone: "missed" },
+      "-": { label: "Newly uncovered", tone: "missed" },
+      "+": { label: "Covered-but-expected-zero", tone: "extra" },
+      "~": { label: "Stale", tone: "stale" },
+    };
+    const lines = [
+      { line: 39, source: "int hal_send(int coid, struct hal_msg *msg) {" },
+      { line: 40, source: "#ifdef __QNX__" },
+      { line: 41, source: "    if (MsgSend(coid, msg, sizeof *msg, NULL, 0) == -1)" },
+      { line: 42, source: "        return hal_recover(errno);", expected: 1, observed: 0, kind: "!" },
+      { line: 43, source: "#endif" },
+      { line: 44, source: "    if (msg->flags & HAL_FLAG_TRACE)" },
+      { line: 45, source: "        hal_trace(msg);", expected: 0, observed: 2, kind: "+" },
+      { line: 46, source: "    if (msg->flags & HAL_FLAG_RETRY)" },
+      { line: 47, source: "        return hal_retry(msg);", expected: 1, observed: 0, kind: "-" },
+      { line: 48, source: "    return 0;" },
+      { line: 49, source: "}" },
+      { line: 57, source: "Removed from source", expected: 1, observed: "—", kind: "~" },
+    ];
+
+    function makeElement(tag, className, content) {
+      const element = document.createElement(tag);
+      if (className) element.className = className;
+      if (content !== undefined) element.textContent = content;
+      return element;
+    }
+
+    function selectButton(buttons, key, value) {
+      buttons.forEach((button) => {
+        button.setAttribute("aria-pressed", String(button.dataset[key] === value));
+      });
+    }
+
+    const themeControls = byId("theme-controls");
+    const themeButtons = themeControls.querySelectorAll("button");
+    const systemTheme = matchMedia("(prefers-color-scheme: dark)");
+    const root = document.documentElement;
+
+    function updateThemeControls() {
+      selectButton(themeButtons, "theme", root.dataset.theme || (systemTheme.matches ? "dark" : "light"));
+    }
+
+    themeButtons.forEach((button) => button.addEventListener("click", () => {
+      const { theme } = button.dataset;
+      root.dataset.theme = theme;
+      try {
+        localStorage.setItem("cove-theme", theme);
+      } catch {
+        // An override still works for this page without storage.
+      }
+      updateThemeControls();
+    }));
+    systemTheme.addEventListener("change", updateThemeControls);
+    updateThemeControls();
+    themeControls.hidden = false;
+
+    function renderChart(passed) {
+      while (chartRows.lastChild !== chartRows.firstElementChild) chartRows.lastChild.remove();
+      const scale = files[0].total;
+      files.forEach((file) => {
+        const covered = passed ? file.pass : file.drift;
+        const label = makeElement("code", "chart-file", file.path);
+        const track = makeElement("div", "chart-track");
+        track.setAttribute("aria-hidden", "true");
+        const totalBar = makeElement("span", "chart-total");
+        const coveredBar = makeElement("span", "chart-covered");
+        totalBar.style.width = (file.total / scale * 100) + "%";
+        coveredBar.style.width = (covered / scale * 100) + "%";
+        track.append(totalBar, coveredBar);
+        const value = makeElement("span", "chart-value mono", covered + "/" + file.total + " lines");
+        value.append(makeElement("span", "visually-hidden", " covered"));
+        chartRows.append(label, track, value);
+      });
+    }
+
+    function renderSource(filter, announce = true) {
+      selectButton(filterButtons, "filter", filter);
+      sourceRows.replaceChildren();
+      const filtered = lines.filter((row) => filter === "all" || row.kind === filter);
+      filtered.forEach((row) => {
+        const kind = classes[row.kind];
+        const tr = makeElement("tr", kind ? "flagged " + kind.tone : "");
+        const line = makeElement("th", "line mono", row.line);
+        line.scope = "row";
+        const source = makeElement("td", "source");
+        source.append(makeElement("code", row.source.startsWith("#") ? "directive" : "", row.source));
+        const classification = makeElement("td");
+        if (kind) {
+          const badge = makeElement("span", "badge");
+          badge.append(makeElement("code", "", "[" + row.kind + "]"), kind.label);
+          classification.append(badge);
+        }
+        tr.append(
+          line, source,
+          makeElement("td", "number mono", row.expected ?? ""),
+          makeElement("td", "number mono", row.observed ?? ""),
+          classification
+        );
+        sourceRows.append(tr);
+      });
+      if (announce) {
+        setText("announcement", filter === "all" ? "Showing all four drift items with source context." :
+          "Showing one drift item. " + classes[filter].label + ".");
+      }
+    }
+
+    function renderState(state, announce = true) {
+      const passed = state === "PASS";
+      const unstable = state === "UNSTABLE";
+      selectButton(stateButtons, "state", state);
+      byId("hero").dataset.state = state;
+      byId("checkmark").hidden = !passed;
+      setText("verdict", "[" + state + "]");
+      setText("exit", passed ? "Exit 0" : "Exit 1");
+      setText("headline", unstable ? "Dual-harvest mismatch detected" :
+        "QNX-only coverage " + (passed ? "90.0%" : "84.0%"));
+      setText("headline-detail", unstable ? "Drift diff blocked until both runs match." :
+        passed ? "0 drift lines vs coverage.lock" : "−6.0 pp vs lock · 4 drift items");
+      setText("proof-label", unstable ? "Dual harvest disagreed" : "Dual harvest matched");
+      const firstRun = passed ? 145 : 142;
+      const secondRun = unstable ? 141 : firstRun;
+      const comparison = unstable ? " != " : " == ";
+      setText("proof-value", "Run 1: " + firstRun + " hits" + comparison + "Run 2: " + secondRun + " hits");
+      setText("metric-coverage", unstable ? "Unavailable" : passed ? "45/50 lines" : "42/50 lines");
+      setText("metric-delta", unstable ? "Harvests disagree" : passed ? "0 lines vs lock" : "−3 lines vs lock");
+      byId("metric-delta").classList.toggle("negative", state === "DRIFT");
+      setText("metric-drift", unstable ? "Blocked" : passed ? "0 total" : "4 total");
+      setText("metric-drift-detail", unstable ? "Awaiting matched runs" :
+        passed ? "Matches coverage.lock" : "1 never-hit QNX-only");
+      setText("metric-harvest", unstable ? "MISMATCH" : "MATCHED");
+      setText("metric-hits", firstRun + comparison + secondRun + " hits");
+
+      byId("coverage-chart").hidden = unstable;
+      byId("divergence").hidden = !unstable;
+      evidence.hidden = passed;
+      evidence.inert = unstable;
+      unchanged.hidden = !passed;
+      unchanged.open = false;
+      const inspectorNote = byId("inspector-note");
+      if (unstable) {
+        inspectorNote.textContent = "Cove withheld the source diff because the two harvests returned different line counts. Re-run the plan before reviewing drift.";
+        const row = sourceRows.insertRow(0);
+        row.insertCell().colSpan = 5;
+        row.cells[0].textContent = "Drift diff unavailable";
+        sourceRows.replaceChildren(row);
+      } else if (passed) {
+        inspectorNote.textContent = "Both runs match the saved baseline.";
+      } else {
+        inspectorNote.replaceChildren("Expected hits come from ",
+          makeElement("code", "", "coverage.lock"), ". Observed hits come from the matched runs.");
+        renderSource("all", false);
+      }
+      if (!unstable) renderChart(passed);
+      const applyButton = document.querySelector('[data-copy="apply-command"]');
+      applyButton.disabled = unstable;
+      setText("apply-hint", unstable ? "Available after both runs match." :
+        "Backs up the current lockfile before updating it.");
+
+      if (announce) setText("announcement", state + " preview. " + byId("headline-detail").textContent);
+    }
+
+    function showDemo(show, announce = true) {
+      byId("demo-banner").hidden = !show;
+      demoToggle.setAttribute("aria-pressed", String(show));
+      setText("repro-command", show ? byId("demo-command").textContent : livePlan);
+      if (announce) setText("announcement", show ? "Cached QNX fixture disclosure shown." : "Demo banner hidden.");
+    }
+
+    function selectCommand(command) {
+      const range = document.createRange();
+      range.selectNodeContents(command);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+    }
+
+    async function copyCommand(button) {
+      const command = byId(button.dataset.copy);
+      let copied = false;
+      try {
+        await navigator.clipboard.writeText(command.textContent);
+        copied = true;
+      } catch {
+        selectCommand(command);
+        try {
+          copied = document.execCommand("copy");
+        } catch {
+          // Keep the command selected for manual copying.
+        }
+        if (copied) window.getSelection().removeAllRanges();
+      }
+
+      button.textContent = copied ? "Copied" : "Copy manually";
+      button.dataset.result = copied ? "success" : "manual";
+      setText("announcement", copied ? button.getAttribute("aria-label").replace("Copy", "Copied") + "." :
+        "Clipboard unavailable. The command is selected. Use your system copy shortcut.");
+      clearTimeout(Number(button.dataset.feedbackTimer));
+      button.dataset.feedbackTimer = setTimeout(() => {
+        button.textContent = "Copy";
+        delete button.dataset.result;
+      }, 2200);
+    }
+
+    files.forEach((file, index) => {
+      const row = makeElement("li", "toolbar spread");
+      const command = makeElement("code", "visually-hidden", "cove plan --file " + file.path);
+      command.id = "unchanged-command-" + index;
+      const button = makeElement("button", "copy", "Copy");
+      button.type = "button";
+      button.dataset.copy = command.id;
+      button.setAttribute("aria-label", "Copy plan command for " + file.path);
+      row.append(makeElement("code", "", file.path), command, button);
+      unchangedFiles.append(row);
+    });
+
+    stateButtons.forEach((button) => button.addEventListener("click", () => {
+      if (button.getAttribute("aria-pressed") !== "true") renderState(button.dataset.state);
+    }));
+    filterButtons.forEach((button) => button.addEventListener("click", () => renderSource(button.dataset.filter)));
+    document.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-copy]");
+      if (button && !button.disabled) copyCommand(button);
+    });
+    demoToggle.addEventListener("click", () => showDemo(byId("demo-banner").hidden));
+    demoToggle.disabled = demoFromUrl;
+    byId("demo-from-url").hidden = !demoFromUrl;
+    showDemo(demoFromUrl, false);
+    renderState("DRIFT", false);
+  </script>
+</body>
+</html>

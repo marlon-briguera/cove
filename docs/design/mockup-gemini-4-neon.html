@@ -1,0 +1,3524 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Cove — QNX 8.0 Coverage Drift Report</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231D4ED8'/%3E%3Cpath d='M23.1 8.4A10.75 10.75 0 1 0 23.1 23.6L20.1 20.6A6.5 6.5 0 1 1 20.1 11.4Z' fill='%23FFFFFF'/%3E%3Cpolygon points='18.9,16 23,11.9 27.1,16 23,20.1' fill='%23BAE6FD'/%3E%3C/svg%3E">
+  <script>
+    (function () {
+      try {
+        var saved = window.localStorage.getItem('cove-theme');
+        if (saved === 'light' || saved === 'dark') {
+          document.documentElement.setAttribute('data-theme', saved);
+          return;
+        }
+      } catch (_e) {}
+      if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+        document.documentElement.setAttribute('data-theme', 'dark');
+      } else {
+        document.documentElement.setAttribute('data-theme', 'light');
+      }
+    })();
+  </script>
+  <style>
+    :root {
+      color-scheme: light;
+
+      /* 60-30-10 Palette — Cool Light Precision Aspect */
+      --bg-canvas: #F8FAFC;
+      --bg-card: #FFFFFF;
+      --bg-slate: #E2E8F0;
+      --bg-slate-soft: #F1F5F9;
+      --bg-terminal: #0F172A;
+
+      /* Borders & Structural Rules */
+      --border-subtle: #CBD5E1;
+      --border-strong: #94A3B8;
+
+      /* Ink Hierarchy (WCAG AA/AAA on #F8FAFC & #FFFFFF) */
+      --ink-primary: #0F172A;   /* 17.1:1 on #F8FAFC */
+      --ink-secondary: #334155; /* 10.6:1 on #F8FAFC */
+      --ink-muted: #475569;     /* 7.2:1 on #F8FAFC */
+
+      /* 10% Analogous Brand / Interactive Accents (Never reused for status) */
+      --accent: #1D4ED8;        /* Blueprint Blue (6.7:1 on #FFFFFF) */
+      --accent-hover: #1E40AF;
+      --accent-active: #1E3A8A;
+      --accent-solid: #1D4ED8;
+      --accent-solid-hover: #1E40AF;
+      --accent-solid-active: #1E3A8A;
+      --accent-on-solid: #FFFFFF;
+      --accent-soft: #EFF6FF;
+      --accent-border: #BFDBFE;
+      --analog-teal: #0E7490;   /* Steel Teal — QNX preprocessor markers / unexpected-hit drift */
+      --analog-teal-bg: #ECFEFF;
+      --analog-teal-border: #A5F3FC;
+      --analog-indigo: #3730A3; /* Slate Indigo — lockfile reference baseline */
+      --analog-indigo-bg: #EEF2FF;
+      --analog-indigo-border: #C7D2FE;
+
+      /* Brand Mark Tokens */
+      --logo-ink: #0F172A;
+      --logo-accent: #1D4ED8;
+
+      /* Semantic Status Tokens (Always paired with icon + text badge) */
+      --pass-fg: #15803D;       /* 4.9:1 on #F0FDF4 */
+      --pass-bg: #F0FDF4;
+      --pass-border: #86EFAC;
+      --pass-solid: #15803D;    /* 5.1:1 with #FFFFFF */
+      --pass-solid-border: #15803D;
+
+      --warn-fg: #854D0E;       /* 6.6:1 on #FEFCE8 */
+      --warn-bg: #FEFCE8;
+      --warn-border: #FDE047;
+
+      --fail-fg: #B91C1C;       /* 5.9:1 on #FEF2F2 */
+      --fail-bg: #FEF2F2;
+      --fail-border: #FCA5A5;
+      --fail-solid: #B91C1C;    /* 6.5:1 with #FFFFFF */
+      --fail-solid-border: #B91C1C;
+
+      /* Drift Sub-class & Surface Helpers */
+      --minus-fg: #9F1239;
+      --minus-bg: #FFF1F2;
+      --minus-border: #FECDD3;
+      --demo-border: #CA8A04;
+      --demo-tag-bg: #FEF08A;
+      --demo-code-bg: #FFFFFF;
+      --demo-code-border: #D97706;
+      --selection-bg: #DBEAFE;
+      --seg-hover-bg: rgba(255, 255, 255, 0.65);
+      --code-row-border: #F1F5F9;
+      --code-qnx-bg: #F8FAFC;
+      --ln-fail-bg: #FEE2E2;
+      --ln-teal-bg: #CFFAFE;
+      --ln-warn-bg: #FEF08A;
+      --tok-num: #9A3412;
+
+      /* Typography */
+      --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", "Liberation Mono", Menlo, Consolas, monospace;
+
+      /* Radii & Spacing */
+      --radius-card: 12px;
+      --radius-ctrl: 8px;
+      --radius-pill: 9999px;
+      --container-max: 1280px;
+    }
+
+    /* =========================================================================
+       DARK MODE PALETTE (WCAG 2.2 AA VERIFIED — DEEP SLATE 60-30-10)
+       ========================================================================= */
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+
+      /* 60-30-10 Deep Slate Surfaces */
+      --bg-canvas: #0B1120;     /* 60% deep slate canvas */
+      --bg-card: #1E293B;       /* 30% elevated slate cards */
+      --bg-slate: #273549;      /* segmented tracks & dividers */
+      --bg-slate-soft: #162032; /* inset headers, toolbars, code gutters */
+      --bg-terminal: #070B14;
+
+      /* Borders & Structural Rules */
+      --border-subtle: #334155;
+      --border-strong: #64748B; /* >= 3.1:1 on #1E293B */
+
+      /* Ink Hierarchy (WCAG AA/AAA on #0B1120 & #1E293B) */
+      --ink-primary: #F1F5F9;   /* 17.3:1 on #0B1120, 13.5:1 on #1E293B */
+      --ink-secondary: #CBD5E1; /* 12.8:1 on #0B1120, 10.0:1 on #1E293B */
+      --ink-muted: #9FB0C5;     /* 8.3:1 on #0B1120, 6.5:1 on #1E293B */
+
+      /* 10% Analogous Brand / Interactive Accents */
+      --accent: #60A5FA;        /* Blueprint Blue text/focus/bars (5.9:1 on #1E293B) */
+      --accent-hover: #93C5FD;
+      --accent-active: #BFDBFE;
+      --accent-solid: #2563EB;  /* Solid button fill (5.6:1 with #FFFFFF) */
+      --accent-solid-hover: #1D4ED8; /* 6.7:1 with #FFFFFF */
+      --accent-solid-active: #1E40AF;
+      --accent-on-solid: #FFFFFF;
+      --accent-soft: #172554;
+      --accent-border: #3B82F6;
+      --analog-teal: #22D3EE;   /* Steel Teal — 8.2:1 on #1E293B, 8.5:1 on #0B2938 */
+      --analog-teal-bg: #0B2938;
+      --analog-teal-border: #0E7490;
+      --analog-indigo: #A5B4FC; /* Slate Indigo — 7.4:1 on #1E293B & #1E2448 */
+      --analog-indigo-bg: #1E2448;
+      --analog-indigo-border: #4F46E5;
+
+      /* Brand Mark Tokens */
+      --logo-ink: #F1F5F9;
+      --logo-accent: #60A5FA;
+
+      /* Semantic Status Tokens (High-contrast dark surfaces, >= 7.1:1) */
+      --pass-fg: #4ADE80;       /* 8.8:1 on #0A2919, 8.5:1 on #1E293B */
+      --pass-bg: #0A2919;
+      --pass-border: #15803D;
+      --pass-solid: #166534;    /* 7.1:1 with #FFFFFF */
+      --pass-solid-border: #22C55E;
+
+      --warn-fg: #FCD34D;       /* 10.7:1 on #291D07, 10.0:1 on #1E293B */
+      --warn-bg: #291D07;
+      --warn-border: #A16207;
+
+      --fail-fg: #FCA5A5;       /* 8.4:1 on #2B1115, 7.5:1 on #1E293B */
+      --fail-bg: #2B1115;
+      --fail-border: #991B1B;
+      --fail-solid: #B91C1C;    /* 6.5:1 with #FFFFFF */
+      --fail-solid-border: #F87171;
+
+      /* Drift Sub-class & Surface Helpers */
+      --minus-fg: #FDA4AF;      /* 7.9:1 on #31121D */
+      --minus-bg: #31121D;
+      --minus-border: #9F1239;
+      --demo-border: #CA8A04;
+      --demo-tag-bg: #422006;
+      --demo-code-bg: #0F172A;
+      --demo-code-border: #CA8A04;
+      --selection-bg: #1E3A8A;
+      --seg-hover-bg: rgba(255, 255, 255, 0.08);
+      --code-row-border: #273549;
+      --code-qnx-bg: #172336;
+      --ln-fail-bg: #45141A;
+      --ln-teal-bg: #0E3A4A;
+      --ln-warn-bg: #422B08;
+      --tok-num: #FDBA74;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        color-scheme: dark;
+        --bg-canvas: #0B1120;
+        --bg-card: #1E293B;
+        --bg-slate: #273549;
+        --bg-slate-soft: #162032;
+        --bg-terminal: #070B14;
+        --border-subtle: #334155;
+        --border-strong: #64748B;
+        --ink-primary: #F1F5F9;
+        --ink-secondary: #CBD5E1;
+        --ink-muted: #9FB0C5;
+        --accent: #60A5FA;
+        --accent-hover: #93C5FD;
+        --accent-active: #BFDBFE;
+        --accent-solid: #2563EB;
+        --accent-solid-hover: #1D4ED8;
+        --accent-solid-active: #1E40AF;
+        --accent-on-solid: #FFFFFF;
+        --accent-soft: #172554;
+        --accent-border: #3B82F6;
+        --analog-teal: #22D3EE;
+        --analog-teal-bg: #0B2938;
+        --analog-teal-border: #0E7490;
+        --analog-indigo: #A5B4FC;
+        --analog-indigo-bg: #1E2448;
+        --analog-indigo-border: #4F46E5;
+        --logo-ink: #F1F5F9;
+        --logo-accent: #60A5FA;
+        --pass-fg: #4ADE80;
+        --pass-bg: #0A2919;
+        --pass-border: #15803D;
+        --pass-solid: #166534;
+        --pass-solid-border: #22C55E;
+        --warn-fg: #FCD34D;
+        --warn-bg: #291D07;
+        --warn-border: #A16207;
+        --fail-fg: #FCA5A5;
+        --fail-bg: #2B1115;
+        --fail-border: #991B1B;
+        --fail-solid: #B91C1C;
+        --fail-solid-border: #F87171;
+        --minus-fg: #FDA4AF;
+        --minus-bg: #31121D;
+        --minus-border: #9F1239;
+        --demo-border: #CA8A04;
+        --demo-tag-bg: #422006;
+        --demo-code-bg: #0F172A;
+        --demo-code-border: #CA8A04;
+        --selection-bg: #1E3A8A;
+        --seg-hover-bg: rgba(255, 255, 255, 0.08);
+        --code-row-border: #273549;
+        --code-qnx-bg: #172336;
+        --ln-fail-bg: #45141A;
+        --ln-teal-bg: #0E3A4A;
+        --ln-warn-bg: #422B08;
+        --tok-num: #FDBA74;
+      }
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      font-family: var(--font-sans);
+      font-size: 16px;
+      line-height: 1.5;
+      color: var(--ink-primary);
+      background-color: var(--bg-canvas);
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+      text-rendering: optimizeLegibility;
+      scroll-behavior: smooth;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html {
+        scroll-behavior: auto;
+      }
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background-color: var(--bg-canvas);
+      color: var(--ink-primary);
+    }
+
+    ::selection {
+      background-color: var(--selection-bg);
+      color: var(--ink-primary);
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      body,
+      .site-header,
+      .verdict-banner,
+      .cli-bar,
+      .kpi-card,
+      .panel,
+      .cli-plan-details {
+        transition: background-color 160ms ease-out, border-color 160ms ease-out, color 160ms ease-out;
+      }
+    }
+
+    /* Accessible Focus Ring (WCAG 2.4.11 & 1.4.11) */
+    :focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+      border-radius: 4px;
+    }
+
+    /* Skip Link */
+    .skip-link {
+      position: absolute;
+      left: -9999px;
+      top: 0.75rem;
+      z-index: 200;
+      background: var(--accent-solid);
+      color: var(--accent-on-solid);
+      padding: 0.625rem 1rem;
+      border-radius: var(--radius-ctrl);
+      font-weight: 600;
+      font-size: 0.875rem;
+      text-decoration: none;
+    }
+
+    .skip-link:focus {
+      left: 1rem;
+    }
+
+    /* Screen-reader only */
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    /* Tabular numbers utility */
+    .tnum {
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Icon baseline */
+    .icon {
+      display: inline-block;
+      width: 1rem;
+      height: 1rem;
+      flex-shrink: 0;
+      vertical-align: -0.15em;
+    }
+
+    .icon-sm {
+      width: 0.875rem;
+      height: 0.875rem;
+    }
+
+    .icon-lg {
+      width: 1.25rem;
+      height: 1.25rem;
+    }
+
+    /* =========================================================================
+       DISCLOSED ?demo=1 PERMANENT TOP DISCLOSURE BAR
+       ========================================================================= */
+    .demo-banner {
+      background-color: var(--warn-bg);
+      color: var(--warn-fg);
+      border-bottom: 1px solid var(--demo-border);
+      padding: 0.625rem 1.25rem;
+    }
+
+    .demo-banner[hidden] {
+      display: none;
+    }
+
+    .demo-banner-inner {
+      max-width: var(--container-max);
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem 1.25rem;
+    }
+
+    .demo-banner-lead {
+      display: flex;
+      align-items: center;
+      gap: 0.625rem;
+      font-size: 0.875rem;
+      font-weight: 600;
+    }
+
+    .demo-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+      background-color: var(--demo-tag-bg);
+      color: var(--warn-fg);
+      border: 1px solid var(--demo-border);
+      padding: 0.1875rem 0.5625rem;
+      border-radius: var(--radius-pill);
+      font-size: 0.75rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      white-space: nowrap;
+    }
+
+    .demo-cmd-group {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+
+    .demo-cmd-code {
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      background-color: var(--demo-code-bg);
+      color: var(--ink-primary);
+      border: 1px solid var(--demo-code-border);
+      border-radius: 6px;
+      padding: 0.25rem 0.625rem;
+      overflow-wrap: anywhere;
+    }
+
+    /* =========================================================================
+       TOP APPLICATION HEADER & MOCKUP STATE PREVIEW SWITCHER
+       ========================================================================= */
+    .site-header {
+      background-color: var(--bg-card);
+      border-bottom: 1px solid var(--border-subtle);
+      padding: 0.875rem 1.25rem;
+    }
+
+    .header-inner {
+      max-width: var(--container-max);
+      margin: 0 auto;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.875rem 1.5rem;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.875rem;
+      min-width: 0;
+    }
+
+    /* Original Cove Inline SVG Brand Mark + Compact Wordmark Lockup */
+    .cove-lockup {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.625rem;
+      flex-shrink: 0;
+      color: var(--logo-ink);
+    }
+
+    .cove-logo-mark {
+      width: 2rem;   /* 32px desktop floor */
+      height: 2rem;
+      display: block;
+      flex-shrink: 0;
+    }
+
+    .cove-mark-c {
+      fill: currentColor;
+    }
+
+    .cove-mark-pin {
+      fill: var(--logo-accent);
+    }
+
+    @media (forced-colors: active) {
+      .cove-mark-pin {
+        fill: Highlight;
+      }
+    }
+
+    .brand-name {
+      font-size: 1.3125rem;
+      font-weight: 800;
+      letter-spacing: -0.025em;
+      color: var(--ink-primary);
+      line-height: 1;
+    }
+
+    .brand-divider {
+      width: 1px;
+      height: 2rem;
+      background-color: var(--border-subtle);
+      flex-shrink: 0;
+    }
+
+    @media (max-width: 640px) {
+      .cove-logo-mark {
+        width: 1.625rem; /* 26px crisp compact floor */
+        height: 1.625rem;
+      }
+      .brand-divider {
+        display: none;
+      }
+    }
+
+    .brand-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 0.125rem;
+      min-width: 0;
+    }
+
+    .brand-scope {
+      font-size: 0.8125rem;
+      font-weight: 600;
+      color: var(--ink-secondary);
+      line-height: 1.3;
+    }
+
+    .brand-meta {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      color: var(--ink-muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.25rem 0.75rem;
+    }
+
+    .header-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem 0.625rem;
+    }
+
+    /* Theme Toggle Control */
+    .theme-switcher {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4375rem;
+      background-color: var(--bg-slate-soft);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-ctrl);
+      padding: 0.375rem 0.5rem;
+    }
+
+    .theme-btn {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3125rem;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink-secondary);
+      font-family: var(--font-sans);
+      font-size: 0.75rem;
+      font-weight: 600;
+      padding: 0.3125rem 0.5625rem;
+      border-radius: 5px;
+      cursor: pointer;
+      min-height: 28px;
+      white-space: nowrap;
+    }
+
+    .theme-btn:hover {
+      color: var(--ink-primary);
+      background-color: var(--seg-hover-bg);
+    }
+
+    .theme-btn[aria-pressed="true"] {
+      background-color: var(--bg-card);
+      color: var(--accent);
+      border-color: var(--border-subtle);
+    }
+
+    /* Preview Controls Box */
+    .preview-switcher {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem 0.75rem;
+      background-color: var(--bg-slate-soft);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-ctrl);
+      padding: 0.375rem 0.625rem;
+    }
+
+    .preview-label {
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--ink-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      white-space: nowrap;
+    }
+
+    .segmented-group {
+      display: inline-flex;
+      background-color: var(--bg-slate);
+      padding: 0.1875rem;
+      border-radius: 6px;
+      gap: 0.1875rem;
+    }
+
+    .seg-btn {
+      appearance: none;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink-secondary);
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      font-weight: 600;
+      padding: 0.3125rem 0.625rem;
+      border-radius: 5px;
+      cursor: pointer;
+      min-height: 28px;
+      white-space: nowrap;
+    }
+
+    .seg-btn:hover {
+      color: var(--ink-primary);
+      background-color: var(--seg-hover-bg);
+    }
+
+    .seg-btn[aria-pressed="true"] {
+      background-color: var(--bg-card);
+      color: var(--accent);
+      border-color: var(--border-subtle);
+    }
+
+    .demo-toggle-btn {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+      border: 1px solid var(--border-subtle);
+      background-color: var(--bg-card);
+      color: var(--ink-secondary);
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      font-weight: 600;
+      padding: 0.3125rem 0.625rem;
+      border-radius: 6px;
+      cursor: pointer;
+      min-height: 28px;
+      white-space: nowrap;
+    }
+
+    .demo-toggle-btn:hover {
+      border-color: var(--border-strong);
+      color: var(--ink-primary);
+    }
+
+    .demo-toggle-btn[aria-pressed="true"] {
+      background-color: var(--warn-bg);
+      color: var(--warn-fg);
+      border-color: var(--demo-border);
+    }
+
+    .toggle-dot {
+      width: 0.5rem;
+      height: 0.5rem;
+      border-radius: 50%;
+      background-color: var(--border-strong);
+      flex-shrink: 0;
+    }
+
+    .demo-toggle-btn[aria-pressed="true"] .toggle-dot {
+      background-color: var(--demo-border);
+    }
+
+    /* =========================================================================
+       MAIN REPORT LAYOUT
+       ========================================================================= */
+    .report-main {
+      max-width: var(--container-max);
+      margin: 0 auto;
+      padding: 1.5rem 1.25rem 3rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1.5rem;
+    }
+
+    /* =========================================================================
+       VERDICT BANNER (3-SECOND READ — 32PX BOLD HEADLINE)
+       ========================================================================= */
+    .verdict-banner {
+      border-radius: var(--radius-card);
+      border: 1px solid var(--border-subtle);
+      background-color: var(--bg-card);
+      padding: 1.5rem;
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+    }
+
+    .verdict-banner[data-verdict="DRIFT"] {
+      background-color: var(--fail-bg);
+      border-color: var(--fail-border);
+    }
+
+    .verdict-banner[data-verdict="UNSTABLE"] {
+      background-color: var(--fail-bg);
+      border-color: var(--fail-fg);
+    }
+
+    .verdict-banner[data-verdict="PASS"] {
+      background-color: var(--pass-bg);
+      border-color: var(--pass-border);
+    }
+
+    .verdict-top-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem 1rem;
+    }
+
+    .verdict-badges {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .status-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+      font-family: var(--font-mono);
+      font-size: 0.875rem;
+      font-weight: 700;
+      padding: 0.3125rem 0.75rem;
+      border-radius: var(--radius-pill);
+      border: 1px solid currentColor;
+      white-space: nowrap;
+      line-height: 1.2;
+    }
+
+    .status-badge.fail {
+      background-color: var(--fail-solid);
+      color: #FFFFFF;
+      border-color: var(--fail-solid-border);
+    }
+
+    .status-badge.pass {
+      background-color: var(--pass-solid);
+      color: #FFFFFF;
+      border-color: var(--pass-solid-border);
+    }
+
+    .exit-pill {
+      display: inline-flex;
+      align-items: center;
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      font-weight: 700;
+      padding: 0.25rem 0.625rem;
+      border-radius: var(--radius-pill);
+      background-color: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      color: var(--ink-primary);
+      white-space: nowrap;
+    }
+
+    .exit-pill.fail {
+      color: var(--fail-fg);
+      border-color: var(--fail-border);
+    }
+
+    .exit-pill.pass {
+      color: var(--pass-fg);
+      border-color: var(--pass-border);
+    }
+
+    .harvest-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4375rem;
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      font-weight: 600;
+      padding: 0.375rem 0.75rem;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border-subtle);
+      background-color: var(--bg-card);
+      color: var(--ink-primary);
+    }
+
+    .harvest-pill.matched {
+      background-color: var(--pass-bg);
+      color: var(--pass-fg);
+      border-color: var(--pass-border);
+    }
+
+    .harvest-pill.mismatch {
+      background-color: var(--bg-card);
+      color: var(--fail-fg);
+      border-color: var(--fail-solid-border);
+    }
+
+    .verdict-headline {
+      margin: 0;
+      font-size: 2rem; /* 32px bold per brief */
+      font-weight: 700;
+      line-height: 1.18;
+      letter-spacing: -0.02em;
+      color: var(--ink-primary);
+      text-wrap: balance;
+    }
+
+    .verdict-banner[data-verdict="UNSTABLE"] .verdict-headline {
+      color: var(--fail-fg);
+    }
+
+    .verdict-subline {
+      margin: 0;
+      font-size: 0.9375rem;
+      color: var(--ink-secondary);
+      max-width: 72ch;
+      text-wrap: pretty;
+    }
+
+    /* =========================================================================
+       COPYABLE CLI ACTION BAR
+       ========================================================================= */
+    .cli-bar {
+      background-color: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-card);
+      padding: 1rem 1.25rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+
+    .cli-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.625rem 1rem;
+    }
+
+    .cli-row + .cli-row {
+      padding-top: 0.75rem;
+      border-top: 1px solid var(--bg-slate);
+    }
+
+    .cli-primary-wrap {
+      display: flex;
+      align-items: center;
+      gap: 0.625rem;
+      flex: 1 1 28rem;
+      min-width: 0;
+    }
+
+    .cli-kind {
+      font-size: 0.75rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--ink-muted);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .cli-cmd-box {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+      background-color: var(--bg-slate-soft);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-ctrl);
+      padding: 0.4375rem 0.75rem;
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow-x: auto;
+    }
+
+    .cli-prompt {
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      font-weight: 700;
+      color: var(--accent);
+      user-select: none;
+      flex-shrink: 0;
+    }
+
+    .cli-code {
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      color: var(--ink-primary);
+      white-space: nowrap;
+    }
+
+    .cli-hints {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.625rem 1rem;
+      width: 100%;
+    }
+
+    .cli-hint-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      background-color: var(--bg-canvas);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-ctrl);
+      padding: 0.3125rem 0.5rem 0.3125rem 0.6875rem;
+      font-size: 0.8125rem;
+      color: var(--ink-secondary);
+      flex-wrap: wrap;
+    }
+
+    .cli-hint-item code {
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      font-weight: 600;
+      color: var(--ink-primary);
+    }
+
+    /* Buttons (Unified affordance vocabulary) */
+    .btn {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.375rem;
+      font-family: var(--font-sans);
+      font-size: 0.8125rem;
+      font-weight: 600;
+      line-height: 1.2;
+      padding: 0.4375rem 0.75rem;
+      border-radius: var(--radius-ctrl);
+      border: 1px solid var(--border-subtle);
+      background-color: var(--bg-card);
+      color: var(--ink-primary);
+      cursor: pointer;
+      min-height: 32px;
+      white-space: nowrap;
+    }
+
+    .btn:hover {
+      background-color: var(--bg-slate-soft);
+      border-color: var(--border-strong);
+    }
+
+    .btn:active {
+      background-color: var(--bg-slate);
+    }
+
+    .btn-primary {
+      background-color: var(--accent-solid);
+      border-color: var(--accent-solid);
+      color: var(--accent-on-solid);
+    }
+
+    .btn-primary:hover {
+      background-color: var(--accent-solid-hover);
+      border-color: var(--accent-solid-hover);
+    }
+
+    .btn-primary:active {
+      background-color: var(--accent-solid-active);
+    }
+
+    .btn-subtle {
+      padding: 0.25rem 0.5625rem;
+      min-height: 28px;
+      font-size: 0.75rem;
+      background-color: var(--bg-card);
+    }
+
+    .btn[data-copied="true"] {
+      background-color: var(--pass-bg);
+      border-color: var(--pass-fg);
+      color: var(--pass-fg);
+    }
+
+    /* =========================================================================
+       4 KPI CARDS (BAN METRICS — VALUE + UNIT + DELTA + STATUS CUE)
+       ========================================================================= */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 1rem;
+    }
+
+    @media (max-width: 1024px) {
+      .kpi-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 560px) {
+      .kpi-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .kpi-card {
+      background-color: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-card);
+      padding: 1.125rem 1.25rem;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 0.625rem;
+      min-width: 0;
+    }
+
+    .kpi-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    .kpi-label {
+      font-size: 0.8125rem;
+      font-weight: 600;
+      color: var(--ink-muted);
+      margin: 0;
+    }
+
+    .kpi-cue {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      font-weight: 700;
+      padding: 0.125rem 0.4375rem;
+      border-radius: var(--radius-pill);
+      white-space: nowrap;
+    }
+
+    .kpi-cue.fail {
+      background-color: var(--fail-bg);
+      color: var(--fail-fg);
+      border: 1px solid var(--fail-border);
+    }
+
+    .kpi-cue.pass {
+      background-color: var(--pass-bg);
+      color: var(--pass-fg);
+      border: 1px solid var(--pass-border);
+    }
+
+    .kpi-cue.indigo {
+      background-color: var(--analog-indigo-bg);
+      color: var(--analog-indigo);
+      border: 1px solid var(--analog-indigo-border);
+    }
+
+    .kpi-value-row {
+      display: flex;
+      align-items: baseline;
+      gap: 0.375rem;
+      flex-wrap: wrap;
+    }
+
+    .kpi-value {
+      font-size: 1.625rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--ink-primary);
+    }
+
+    .kpi-value.mono {
+      font-family: var(--font-mono);
+      font-size: 1.375rem;
+    }
+
+    .kpi-value.fail-text {
+      color: var(--fail-fg);
+    }
+
+    .kpi-value.pass-text {
+      color: var(--pass-fg);
+    }
+
+    .kpi-unit {
+      font-size: 0.875rem;
+      font-weight: 500;
+      color: var(--ink-muted);
+    }
+
+    .kpi-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      font-size: 0.8125rem;
+      color: var(--ink-secondary);
+      padding-top: 0.5rem;
+      border-top: 1px solid var(--bg-slate-soft);
+      flex-wrap: wrap;
+    }
+
+    .kpi-delta {
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      font-weight: 600;
+    }
+
+    .kpi-delta.neg {
+      color: var(--fail-fg);
+    }
+
+    .kpi-delta.ok {
+      color: var(--pass-fg);
+    }
+
+    .kpi-delta.neutral {
+      color: var(--ink-secondary);
+    }
+
+    .hash-btn {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      padding: 0;
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      color: var(--analog-indigo);
+      text-decoration: underline;
+      text-decoration-style: dotted;
+      text-underline-offset: 3px;
+      cursor: pointer;
+    }
+
+    .hash-btn:hover {
+      color: var(--accent);
+    }
+
+    /* =========================================================================
+       SECTION CARDS (SHARED STRUCTURE)
+       ========================================================================= */
+    .panel {
+      background-color: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-card);
+      overflow: hidden;
+    }
+
+    .panel-header {
+      padding: 1rem 1.25rem;
+      border-bottom: 1px solid var(--border-subtle);
+      background-color: var(--bg-card);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem 1rem;
+    }
+
+    .panel-title-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 0.1875rem;
+    }
+
+    .panel-title {
+      margin: 0;
+      font-size: 1.0625rem;
+      font-weight: 700;
+      line-height: 1.25;
+      letter-spacing: -0.01em;
+      color: var(--ink-primary);
+    }
+
+    .panel-subtitle {
+      margin: 0;
+      font-size: 0.8125rem;
+      color: var(--ink-muted);
+    }
+
+    .panel-body {
+      padding: 1.25rem;
+    }
+
+    /* =========================================================================
+       UNSTABLE DIVERGENCE TABLE (SIDE-BY-SIDE RUN 1 VS RUN 2)
+       ========================================================================= */
+    .divergence-panel {
+      border-color: var(--fail-fg);
+    }
+
+    .divergence-panel .panel-header {
+      background-color: var(--fail-bg);
+      border-bottom-color: var(--fail-border);
+    }
+
+    .divergence-panel .panel-title {
+      color: var(--fail-fg);
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .table-scroll {
+      width: 100%;
+      overflow-x: auto;
+    }
+
+    .data-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.875rem;
+      text-align: start;
+    }
+
+    .data-table th {
+      background-color: var(--bg-slate-soft);
+      color: var(--ink-secondary);
+      font-size: 0.75rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      padding: 0.625rem 0.875rem;
+      border-bottom: 1px solid var(--border-subtle);
+      white-space: nowrap;
+    }
+
+    .data-table td {
+      padding: 0.75rem 0.875rem;
+      border-bottom: 1px solid var(--bg-slate);
+      vertical-align: middle;
+      color: var(--ink-primary);
+    }
+
+    .data-table tbody tr:last-child td {
+      border-bottom: 0;
+    }
+
+    .num-col {
+      text-align: right;
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .div-chip {
+      display: inline-flex;
+      align-items: center;
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      font-weight: 700;
+      padding: 0.125rem 0.5rem;
+      border-radius: var(--radius-pill);
+      background-color: var(--fail-bg);
+      color: var(--fail-fg);
+      border: 1px solid var(--fail-border);
+    }
+
+    .divergence-footer {
+      padding: 0.875rem 1.25rem;
+      background-color: var(--bg-slate-soft);
+      border-top: 1px solid var(--border-subtle);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      font-size: 0.8125rem;
+      color: var(--ink-secondary);
+    }
+
+    /* =========================================================================
+       FLAT HORIZONTAL BAR CHART (EXPLICIT ZERO BASELINE, ZERO 3D/PIE)
+       ========================================================================= */
+    .chart-legend {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 1rem;
+      font-size: 0.8125rem;
+      color: var(--ink-secondary);
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4375rem;
+      white-space: nowrap;
+    }
+
+    .legend-swatch-bar {
+      width: 1rem;
+      height: 0.5rem;
+      border-radius: 2px;
+      background-color: var(--accent);
+    }
+
+    .legend-swatch-lock {
+      width: 2px;
+      height: 0.875rem;
+      background-color: var(--analog-indigo);
+    }
+
+    .chart-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 0.875rem;
+    }
+
+    .chart-axis-row {
+      display: grid;
+      grid-template-columns: minmax(190px, 240px) minmax(200px, 1fr) minmax(180px, 230px);
+      gap: 1rem;
+      align-items: center;
+      padding-bottom: 0.25rem;
+      border-bottom: 1px solid var(--bg-slate);
+    }
+
+    .chart-axis-label {
+      font-size: 0.75rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--ink-muted);
+    }
+
+    .chart-ticks {
+      position: relative;
+      display: flex;
+      justify-content: space-between;
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      color: var(--ink-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .chart-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 0.625rem;
+    }
+
+    .chart-row-btn {
+      appearance: none;
+      width: 100%;
+      text-align: start;
+      background-color: var(--bg-card);
+      border: 1px solid transparent;
+      border-radius: var(--radius-ctrl);
+      padding: 0.5rem 0.625rem;
+      margin: 0 -0.625rem;
+      width: calc(100% + 1.25rem);
+      display: grid;
+      grid-template-columns: minmax(190px, 240px) minmax(200px, 1fr) minmax(180px, 230px);
+      gap: 1rem;
+      align-items: center;
+      cursor: pointer;
+    }
+
+    .chart-row-btn:hover {
+      background-color: var(--bg-slate-soft);
+      border-color: var(--border-subtle);
+    }
+
+    .chart-row-btn[aria-current="true"] {
+      background-color: var(--accent-soft);
+      border-color: var(--accent-border);
+    }
+
+    .chart-file-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 0.125rem;
+      min-width: 0;
+    }
+
+    .chart-file-name {
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      font-weight: 600;
+      color: var(--ink-primary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .chart-file-sub {
+      font-size: 0.75rem;
+      color: var(--ink-muted);
+    }
+
+    .bar-track {
+      position: relative;
+      height: 1.5rem;
+      background-color: var(--bg-slate-soft);
+      border-left: 2px solid var(--ink-muted); /* Explicit zero baseline */
+      border-radius: 0 4px 4px 0;
+      overflow: visible;
+    }
+
+    /* Subtle reference gridlines at 25%, 50%, 75%, 100% */
+    .bar-gridline {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 1px;
+      background-color: var(--bg-slate);
+      pointer-events: none;
+    }
+
+    .bar-fill {
+      position: relative;
+      z-index: 1;
+      height: 100%;
+      background-color: var(--accent);
+      border-radius: 0 3px 3px 0;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .bar-fill {
+        transition: width 200ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+    }
+
+    .bar-lock-marker {
+      position: absolute;
+      top: -3px;
+      bottom: -3px;
+      width: 2px;
+      background-color: var(--analog-indigo);
+      z-index: 2;
+      pointer-events: none;
+    }
+
+    .bar-lock-marker::before {
+      content: "";
+      position: absolute;
+      top: -3px;
+      left: -3px;
+      width: 8px;
+      height: 2px;
+      background-color: var(--analog-indigo);
+    }
+
+    .chart-values {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 0.5rem;
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .chart-pct {
+      font-weight: 700;
+      color: var(--ink-primary);
+    }
+
+    .chart-lines {
+      color: var(--ink-muted);
+    }
+
+    .delta-pill {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      font-weight: 700;
+      padding: 0.125rem 0.4375rem;
+      border-radius: var(--radius-pill);
+      white-space: nowrap;
+    }
+
+    .delta-pill.drift {
+      background-color: var(--fail-bg);
+      color: var(--fail-fg);
+      border: 1px solid var(--fail-border);
+    }
+
+    .delta-pill.clean {
+      background-color: var(--pass-bg);
+      color: var(--pass-fg);
+      border: 1px solid var(--pass-border);
+    }
+
+    @media (max-width: 840px) {
+      .chart-axis-row {
+        display: none;
+      }
+      .chart-row-btn {
+        grid-template-columns: 1fr;
+        gap: 0.5rem;
+      }
+      .chart-values {
+        justify-content: flex-start;
+      }
+    }
+
+    /* PASS state collapsible unchanged files notice */
+    .pass-collapse-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.875rem 1.25rem;
+      background-color: var(--pass-bg);
+      border: 1px solid var(--pass-border);
+      border-radius: var(--radius-ctrl);
+      color: var(--pass-fg);
+      font-size: 0.875rem;
+      font-weight: 500;
+    }
+
+    .pass-collapse-lead {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    /* =========================================================================
+       LOCKED / DIMMED WRAPPER FOR UNSTABLE STATE
+       ========================================================================= */
+    .locked-notice {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.875rem 1.25rem;
+      background-color: var(--bg-slate-soft);
+      border: 1px solid var(--fail-border);
+      border-radius: var(--radius-card);
+      color: var(--ink-primary);
+      font-size: 0.875rem;
+    }
+
+    .locked-notice[hidden] {
+      display: none;
+    }
+
+    .locked-notice-lead {
+      display: flex;
+      align-items: center;
+      gap: 0.625rem;
+    }
+
+    .locked-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3125rem;
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      font-weight: 700;
+      padding: 0.1875rem 0.5rem;
+      border-radius: var(--radius-pill);
+      background-color: var(--fail-bg);
+      color: var(--fail-fg);
+      border: 1px solid var(--fail-border);
+      white-space: nowrap;
+    }
+
+    /* Exact specification from gate3-brief.md */
+    .drift-inspector-locked {
+      pointer-events: none;
+      opacity: 0.45;
+      filter: grayscale(0.25);
+    }
+
+    /* =========================================================================
+       SOURCE DRIFT INSPECTOR (FILTER CHIPS + DIFF TABLE + C CODE VIEW)
+       ========================================================================= */
+    .filter-toolbar {
+      padding: 0.875rem 1.25rem;
+      background-color: var(--bg-slate-soft);
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .chip-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .filter-chip {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4375rem;
+      background-color: var(--bg-card);
+      color: var(--ink-secondary);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-pill);
+      padding: 0.375rem 0.75rem;
+      font-family: var(--font-sans);
+      font-size: 0.8125rem;
+      font-weight: 600;
+      cursor: pointer;
+      min-height: 32px;
+      white-space: nowrap;
+    }
+
+    .filter-chip:hover {
+      border-color: var(--border-strong);
+      color: var(--ink-primary);
+    }
+
+    .filter-chip[aria-pressed="true"] {
+      background-color: var(--accent-solid);
+      border-color: var(--accent-solid);
+      color: var(--accent-on-solid);
+    }
+
+    .filter-chip[aria-pressed="true"] .chip-sym {
+      background-color: rgba(255, 255, 255, 0.2);
+      color: var(--accent-on-solid);
+      border-color: rgba(255, 255, 255, 0.35);
+    }
+
+    .filter-chip[aria-pressed="true"] .chip-count {
+      background-color: rgba(255, 255, 255, 0.2);
+      color: var(--accent-on-solid);
+    }
+
+    .chip-sym {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      font-weight: 700;
+      padding: 0.0625rem 0.3125rem;
+      border-radius: 4px;
+      border: 1px solid transparent;
+      line-height: 1.2;
+    }
+
+    .chip-sym.bang {
+      background-color: var(--fail-bg);
+      color: var(--fail-fg);
+      border-color: var(--fail-border);
+    }
+
+    .chip-sym.minus {
+      background-color: var(--minus-bg);
+      color: var(--minus-fg);
+      border-color: var(--minus-border);
+    }
+
+    .chip-sym.plus {
+      background-color: var(--analog-teal-bg);
+      color: var(--analog-teal);
+      border-color: var(--analog-teal-border);
+    }
+
+    .chip-sym.tilde {
+      background-color: var(--warn-bg);
+      color: var(--warn-fg);
+      border-color: var(--warn-border);
+    }
+
+    .chip-count {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 0.75rem;
+      padding: 0.0625rem 0.375rem;
+      border-radius: var(--radius-pill);
+      background-color: var(--bg-slate-soft);
+      color: var(--ink-secondary);
+    }
+
+    .view-mode-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.375rem;
+      font-size: 0.8125rem;
+      color: var(--ink-secondary);
+    }
+
+    /* Compact Drift Jump List (Terraform-style summary) */
+    .drift-summary-list {
+      border-bottom: 1px solid var(--border-subtle);
+      background-color: var(--bg-card);
+    }
+
+    .drift-jump-row {
+      display: grid;
+      grid-template-columns: auto minmax(150px, 190px) 1fr auto;
+      gap: 0.75rem 1rem;
+      align-items: center;
+      padding: 0.625rem 1.25rem;
+      border-bottom: 1px solid var(--bg-slate-soft);
+      font-size: 0.8125rem;
+    }
+
+    .drift-jump-row:last-child {
+      border-bottom: 0;
+    }
+
+    .drift-jump-row:hover {
+      background-color: var(--bg-canvas);
+    }
+
+    @media (max-width: 780px) {
+      .drift-jump-row {
+        grid-template-columns: auto 1fr;
+      }
+    }
+
+    .drift-loc-btn {
+      appearance: none;
+      border: 0;
+      background: transparent;
+      padding: 0;
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      font-weight: 600;
+      color: var(--accent);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+      cursor: pointer;
+      text-align: start;
+    }
+
+    .drift-loc-btn:hover {
+      color: var(--accent-hover);
+    }
+
+    .drift-reason {
+      color: var(--ink-secondary);
+      min-width: 0;
+      overflow-wrap: break-word;
+    }
+
+    .drift-counts {
+      font-family: var(--font-mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 0.75rem;
+      color: var(--ink-muted);
+      white-space: nowrap;
+    }
+
+    /* Drift Class Badges */
+    .drift-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3125rem;
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      font-weight: 700;
+      padding: 0.1875rem 0.5rem;
+      border-radius: 5px;
+      border: 1px solid transparent;
+      white-space: nowrap;
+      line-height: 1.2;
+    }
+
+    .drift-badge.never-hit-qnx-only {
+      background-color: var(--fail-solid);
+      color: #FFFFFF;
+      border-color: var(--fail-solid-border);
+    }
+
+    .drift-badge.newly-uncovered {
+      background-color: var(--fail-bg);
+      color: var(--fail-fg);
+      border-color: var(--fail-border);
+    }
+
+    .drift-badge.covered-but-expected-zero {
+      background-color: var(--analog-teal-bg);
+      color: var(--analog-teal);
+      border-color: var(--analog-teal-border);
+    }
+
+    .drift-badge.stale {
+      background-color: var(--warn-bg);
+      color: var(--warn-fg);
+      border-color: var(--warn-border);
+    }
+
+    .qnx-tag {
+      display: inline-flex;
+      align-items: center;
+      font-family: var(--font-mono);
+      font-size: 0.6875rem;
+      font-weight: 700;
+      padding: 0.0625rem 0.375rem;
+      border-radius: 4px;
+      background-color: var(--analog-teal-bg);
+      color: var(--analog-teal);
+      border: 1px solid var(--analog-teal-border);
+      white-space: nowrap;
+    }
+
+    /* Source File Tabs & Action Bar */
+    .source-file-header {
+      padding: 0.75rem 1.25rem;
+      background-color: var(--bg-slate-soft);
+      border-bottom: 1px solid var(--border-subtle);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .file-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.375rem;
+    }
+
+    .file-tab-btn {
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4375rem;
+      background-color: transparent;
+      border: 1px solid transparent;
+      border-radius: var(--radius-ctrl);
+      padding: 0.375rem 0.75rem;
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      font-weight: 600;
+      color: var(--ink-secondary);
+      cursor: pointer;
+      min-height: 32px;
+    }
+
+    .file-tab-btn:hover {
+      background-color: var(--seg-hover-bg);
+      color: var(--ink-primary);
+    }
+
+    .file-tab-btn[aria-selected="true"] {
+      background-color: var(--bg-card);
+      border-color: var(--border-subtle);
+      color: var(--accent);
+    }
+
+    .file-tab-count {
+      font-size: 0.75rem;
+      font-weight: 700;
+      padding: 0.0625rem 0.375rem;
+      border-radius: var(--radius-pill);
+      background-color: var(--bg-slate);
+      color: var(--ink-secondary);
+    }
+
+    .file-tab-count.has-drift {
+      background-color: var(--fail-bg);
+      color: var(--fail-fg);
+    }
+
+    /* Code Viewer Table */
+    .code-scroll {
+      width: 100%;
+      overflow-x: auto;
+      background-color: var(--bg-card);
+    }
+
+    .code-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      line-height: 1.6;
+    }
+
+    .code-table thead th {
+      background-color: var(--bg-canvas);
+      color: var(--ink-muted);
+      font-family: var(--font-sans);
+      font-size: 0.75rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      padding: 0.5rem 0.75rem;
+      border-bottom: 1px solid var(--border-subtle);
+      text-align: start;
+      white-space: nowrap;
+    }
+
+    .code-table thead th.col-num {
+      text-align: right;
+    }
+
+    .code-row td {
+      padding: 0.1875rem 0.75rem;
+      vertical-align: top;
+      border-bottom: 1px solid var(--code-row-border);
+    }
+
+    .code-row.qnx-block {
+      background-color: var(--code-qnx-bg);
+    }
+
+    .code-row.drift-never-hit-qnx-only {
+      background-color: var(--fail-bg);
+    }
+
+    .code-row.drift-newly-uncovered {
+      background-color: var(--minus-bg);
+    }
+
+    .code-row.drift-covered-but-expected-zero {
+      background-color: var(--analog-teal-bg);
+    }
+
+    .code-row.drift-stale {
+      background-color: var(--warn-bg);
+    }
+
+    .code-row.flash-focus {
+      outline: 2px solid var(--accent);
+      outline-offset: -2px;
+    }
+
+    .cell-ln {
+      width: 3.25rem;
+      text-align: right;
+      color: var(--ink-muted);
+      background-color: var(--bg-slate-soft);
+      border-right: 1px solid var(--bg-slate);
+      user-select: none;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .code-row.drift-never-hit-qnx-only .cell-ln,
+    .code-row.drift-newly-uncovered .cell-ln {
+      background-color: var(--ln-fail-bg);
+      color: var(--fail-fg);
+      font-weight: 700;
+    }
+
+    .code-row.drift-covered-but-expected-zero .cell-ln {
+      background-color: var(--ln-teal-bg);
+      color: var(--analog-teal);
+      font-weight: 700;
+    }
+
+    .code-row.drift-stale .cell-ln {
+      background-color: var(--ln-warn-bg);
+      color: var(--warn-fg);
+      font-weight: 700;
+    }
+
+    .cell-badge {
+      width: 4.5rem;
+      white-space: nowrap;
+    }
+
+    .cell-hits {
+      width: 4.75rem;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      color: var(--ink-secondary);
+    }
+
+    .cell-hits.zero-bad {
+      color: var(--fail-fg);
+      font-weight: 700;
+    }
+
+    .cell-hits.unexpected-hit {
+      color: var(--analog-teal);
+      font-weight: 700;
+    }
+
+    .cell-hits.stale-miss {
+      color: var(--warn-fg);
+      font-weight: 700;
+    }
+
+    .cell-code {
+      white-space: pre;
+      color: var(--ink-primary);
+      padding-right: 1.5rem;
+    }
+
+    /* Annotation row directly beneath a drifted C source line */
+    .code-annotation-row td {
+      padding: 0.4375rem 0.75rem 0.5625rem 0.75rem;
+      border-bottom: 1px solid var(--border-subtle);
+      font-family: var(--font-sans);
+      font-size: 0.8125rem;
+    }
+
+    .annotation-box {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem 1rem;
+      padding: 0.4375rem 0.75rem;
+      border-radius: 6px;
+      background-color: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      color: var(--ink-secondary);
+    }
+
+    .annotation-box.never-hit-qnx-only,
+    .annotation-box.newly-uncovered {
+      border-color: var(--fail-border);
+    }
+
+    .annotation-box.covered-but-expected-zero {
+      border-color: var(--analog-teal-border);
+    }
+
+    .annotation-box.stale {
+      border-color: var(--warn-border);
+    }
+
+    /* High-contrast syntax tokens (all >= 4.5:1 on white/tinted rows) */
+    .tok-pp { color: var(--analog-teal); font-weight: 700; }
+    .tok-kw { color: var(--accent); font-weight: 600; }
+    .tok-fn { color: var(--analog-indigo); font-weight: 600; }
+    .tok-str { color: var(--pass-fg); }
+    .tok-cm { color: var(--ink-muted); font-style: italic; }
+    .tok-num { color: var(--tok-num); }
+
+    /* Empty filter / Clean state */
+    .empty-state {
+      padding: 2rem 1.25rem;
+      text-align: center;
+      color: var(--ink-secondary);
+      font-size: 0.875rem;
+    }
+
+    /* =========================================================================
+       COLLAPSIBLE TERRAFORM-STYLE CLI PLAN PREVIEW + FOOTER
+       ========================================================================= */
+    .cli-plan-details {
+      background-color: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-card);
+      overflow: hidden;
+    }
+
+    .cli-plan-summary {
+      padding: 0.875rem 1.25rem;
+      font-size: 0.875rem;
+      font-weight: 600;
+      color: var(--ink-primary);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      list-style: none;
+    }
+
+    .cli-plan-summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .cli-plan-summary:hover {
+      background-color: var(--bg-slate-soft);
+    }
+
+    .cli-plan-pre {
+      margin: 0;
+      padding: 1rem 1.25rem;
+      background-color: var(--bg-terminal);
+      color: #F8FAFC;
+      font-family: var(--font-mono);
+      font-size: 0.8125rem;
+      line-height: 1.55;
+      overflow-x: auto;
+      border-top: 1px solid var(--border-subtle);
+    }
+
+    .term-pass { color: #86EFAC; font-weight: 700; }
+    .term-fail { color: #FCA5A5; font-weight: 700; }
+    .term-warn { color: #FDE047; font-weight: 700; }
+    .term-teal { color: #67E8F9; font-weight: 700; }
+    .term-muted { color: #94A3B8; }
+
+    .report-footer {
+      max-width: var(--container-max);
+      margin: 0 auto;
+      padding: 1rem 1.25rem 2rem;
+      border-top: 1px solid var(--border-subtle);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem 1rem;
+      font-size: 0.8125rem;
+      color: var(--ink-muted);
+    }
+
+    .footer-mono {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+    }
+
+    @media (max-width: 640px) {
+      .verdict-headline {
+        font-size: 1.5rem;
+      }
+      .report-main {
+        padding: 1rem 0.875rem 2.25rem;
+      }
+      .site-header {
+        padding: 0.75rem 0.875rem;
+      }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to coverage report</a>
+
+  <!-- Stable empty polite live region for screen-reader feedback -->
+  <div id="live-status" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- Disclosed ?demo=1 Permanent Top Banner -->
+  <aside id="demo-banner" class="demo-banner" aria-label="Demo mode disclosure" hidden>
+    <div class="demo-banner-inner">
+      <div class="demo-banner-lead">
+        <span class="demo-tag">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/>
+            <line x1="12" y1="9" x2="12" y2="13"/>
+            <line x1="12" y1="17" x2="12.01" y2="17"/>
+          </svg>
+          DEMO MODE: CACHED QNX 8.0 FIXTURE
+        </span>
+        <span>Replayed offline through the identical reconciliation &amp; render pipeline.</span>
+      </div>
+      <div class="demo-cmd-group">
+        <code class="demo-cmd-code">python3 -m cove plan --demo --lock fixtures/coverage.lock --html out/report.html</code>
+        <button type="button" class="btn btn-subtle" data-copy="python3 -m cove plan --demo --lock fixtures/coverage.lock --html out/report.html" aria-label="Copy demo command">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+          </svg>
+          <span class="btn-label">Copy</span>
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Application Header, Cove Brand Lockup, Theme Toggle & Preview Switcher -->
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand">
+        <!-- Original Cove Brand Mark (270° Sheltered Cove + Parallel-Channel Locked Datum Diamond) + Wordmark Lockup -->
+        <div class="cove-lockup" aria-label="Cove">
+          <svg class="cove-logo-mark" width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <path class="cove-mark-c" d="M24.69 6.81A13 13 0 1 0 24.69 25.19L21.16 21.66A8 8 0 1 1 21.16 10.34Z"/>
+            <polygon class="cove-mark-pin" points="19.75,16 24.5,11.25 29.25,16 24.5,20.75"/>
+          </svg>
+          <span class="brand-name">cove</span>
+        </div>
+        <span class="brand-divider" aria-hidden="true"></span>
+        <div class="brand-copy">
+          <span class="brand-scope">Locked Real-Time Coverage Plan · QNX 8.0 x86_64</span>
+          <div class="brand-meta">
+            <span>IFS: build/cove-x86_64.ifs</span>
+            <span>Transport: /dev/ser1 UART</span>
+            <span>Agent: /dev/coverage (resmgr)</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="header-controls">
+        <!-- Keyboard-Accessible Light / Dark Theme Toggle -->
+        <div class="theme-switcher" role="group" aria-label="Color theme">
+          <span class="preview-label">Theme</span>
+          <div class="segmented-group">
+            <button type="button" class="theme-btn" data-theme-btn="light" aria-pressed="true">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="4"/>
+                <line x1="12" y1="2" x2="12" y2="5"/>
+                <line x1="12" y1="19" x2="12" y2="22"/>
+                <line x1="4.22" y1="4.22" x2="6.34" y2="6.34"/>
+                <line x1="17.66" y1="17.66" x2="19.78" y2="19.78"/>
+                <line x1="2" y1="12" x2="5" y2="12"/>
+                <line x1="19" y1="12" x2="22" y2="12"/>
+                <line x1="4.22" y1="19.78" x2="6.34" y2="17.66"/>
+                <line x1="17.66" y1="6.34" x2="19.78" y2="4.22"/>
+              </svg>
+              <span>Light</span>
+            </button>
+            <button type="button" class="theme-btn" data-theme-btn="dark" aria-pressed="false">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/>
+              </svg>
+              <span>Dark</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Clearly labeled Mockup State Preview Switcher -->
+        <nav class="preview-switcher" aria-label="Mockup state preview switcher">
+          <span class="preview-label">Preview State</span>
+          <div class="segmented-group" role="group" aria-label="Report verdict states">
+            <button type="button" class="seg-btn" data-state-btn="DRIFT" aria-pressed="true">DRIFT</button>
+            <button type="button" class="seg-btn" data-state-btn="UNSTABLE" aria-pressed="false">UNSTABLE</button>
+            <button type="button" class="seg-btn" data-state-btn="PASS" aria-pressed="false">PASS</button>
+          </div>
+          <button type="button" id="demo-toggle-btn" class="demo-toggle-btn" aria-pressed="false">
+            <span class="toggle-dot" aria-hidden="true"></span>
+            <span>?demo=1</span>
+          </button>
+        </nav>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" class="report-main">
+    <!-- 1. TOP VERDICT BANNER -->
+    <section id="verdict-banner" class="verdict-banner" data-verdict="DRIFT" aria-labelledby="verdict-heading">
+      <div class="verdict-top-row">
+        <div class="verdict-badges">
+          <span id="verdict-badge" class="status-badge fail"></span>
+          <span id="exit-pill" class="exit-pill fail tnum">Exit 1</span>
+        </div>
+        <div id="harvest-pill" class="harvest-pill matched tnum"></div>
+      </div>
+      <h1 id="verdict-heading" class="verdict-headline tnum"></h1>
+      <p id="verdict-subline" class="verdict-subline"></p>
+    </section>
+
+    <!-- 2. COPYABLE CLI ACTION BAR -->
+    <section class="cli-bar" aria-label="Reproducible CLI commands">
+      <div class="cli-row">
+        <div class="cli-primary-wrap">
+          <span class="cli-kind">Reproduce</span>
+          <div class="cli-cmd-box" tabindex="0" aria-label="Primary reproduction command">
+            <span class="cli-prompt" aria-hidden="true">$</span>
+            <code id="primary-cli-cmd" class="cli-code">cove plan --ifs build/cove-x86_64.ifs --lock fixtures/coverage.lock --html out/report.html</code>
+          </div>
+        </div>
+        <button type="button" id="primary-copy-btn" class="btn btn-primary" data-copy="cove plan --ifs build/cove-x86_64.ifs --lock fixtures/coverage.lock --html out/report.html">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+          </svg>
+          <span class="btn-label">Copy command</span>
+        </button>
+      </div>
+      <div id="cli-hints-row" class="cli-row">
+        <div id="cli-hints" class="cli-hints"></div>
+      </div>
+    </section>
+
+    <!-- 3. FOUR KPI CARDS -->
+    <section class="kpi-grid" aria-label="Coverage summary metrics" id="kpi-grid"></section>
+
+    <!-- 4. UNSTABLE DIVERGENCE TABLE (Shown ONLY in UNSTABLE state) -->
+    <section id="divergence-section" class="panel divergence-panel" aria-labelledby="divergence-heading" hidden>
+      <div class="panel-header">
+        <div class="panel-title-wrap">
+          <h2 id="divergence-heading" class="panel-title">
+            <svg class="icon icon-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/>
+              <line x1="12" y1="8" x2="12" y2="12"/>
+              <line x1="12" y1="16" x2="12.01" y2="16"/>
+            </svg>
+            Dual-Harvest Divergence (Run 1 vs. Run 2)
+          </h2>
+          <p class="panel-subtitle">Exact line-count equality is required before reconciling against coverage.lock.</p>
+        </div>
+        <button type="button" class="btn btn-subtle" data-copy="cove plan --file fixtures/hal_qnx.c --debug-serial">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+          </svg>
+          <span class="btn-label">Copy: cove plan --file fixtures/hal_qnx.c --debug-serial</span>
+        </button>
+      </div>
+      <div class="table-scroll" tabindex="0" aria-label="Dual-harvest divergence comparison table">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th scope="col">Source Location</th>
+              <th scope="col">Block / Symbol</th>
+              <th scope="col" class="num-col">Run 1 Hits</th>
+              <th scope="col" class="num-col">Run 2 Hits</th>
+              <th scope="col" class="num-col">Delta</th>
+              <th scope="col">Source Line</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code style="font-family:var(--font-mono);font-weight:700;color:var(--fail-fg);">fixtures/hal_qnx.c:88</code></td>
+              <td><code>qnx_watchdog_arm()</code> <span class="qnx-tag">#ifdef __QNX__</span></td>
+              <td class="num-col"><strong>2</strong></td>
+              <td class="num-col"><strong>1</strong></td>
+              <td class="num-col"><span class="div-chip">-1 hit</span></td>
+              <td><code style="font-family:var(--font-mono);font-size:0.8125rem;">if (ClockTime(CLOCK_MONOTONIC, NULL, &amp;ts) == 0) {</code></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="divergence-footer">
+        <span>Cause hint: non-deterministic clock/timer branch or <code>COVE_FLAKY_SEED=1</code> active inside QEMU guest.</span>
+        <span class="tnum" style="font-family:var(--font-mono);font-weight:600;">Run 1 total: 142 hits · Run 2 total: 141 hits</span>
+      </div>
+    </section>
+
+    <!-- 5. FLAT HORIZONTAL BAR CHART (EXPLICIT ZERO BASELINE) -->
+    <section id="chart-section" class="panel" aria-labelledby="chart-heading">
+      <div class="panel-header">
+        <div class="panel-title-wrap">
+          <h2 id="chart-heading" class="panel-title">Covered vs. Total Executable Lines by File</h2>
+          <p id="chart-subtitle" class="panel-subtitle">Explicit 0% baseline. Select any file row to inspect its source lines below.</p>
+        </div>
+        <div class="chart-legend" aria-label="Chart key">
+          <span class="legend-item"><span class="legend-swatch-bar" aria-hidden="true"></span>Observed coverage (%)</span>
+          <span class="legend-item"><span class="legend-swatch-lock" aria-hidden="true"></span>coverage.lock baseline</span>
+        </div>
+      </div>
+      <div class="panel-body">
+        <!-- PASS state collapsed unchanged files toggle -->
+        <div id="pass-collapse-wrap" hidden>
+          <div class="pass-collapse-bar">
+            <div class="pass-collapse-lead">
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
+                <polyline points="22 4 12 14.01 9 11.01"/>
+              </svg>
+              <span>All 3 tracked files match <code>coverage.lock</code> with 0 drift lines. Unchanged files are collapsed to reduce noise.</span>
+            </div>
+            <button type="button" id="toggle-unchanged-btn" class="btn btn-subtle" aria-expanded="false" aria-controls="unchanged-files-content">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 9 12 15 18 9"/>
+              </svg>
+              <span class="btn-label">Show 3 unchanged files</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="unchanged-files-content">
+          <div class="chart-wrap">
+            <div class="chart-axis-row" aria-hidden="true">
+              <span class="chart-axis-label">Target Source File</span>
+              <div class="chart-ticks">
+                <span>0%</span>
+                <span>25%</span>
+                <span>50%</span>
+                <span>75%</span>
+                <span>100%</span>
+              </div>
+              <span class="chart-axis-label" style="text-align:right;">Covered / Total · Delta</span>
+            </div>
+            <div id="chart-rows" class="chart-rows" role="list" aria-label="Coverage percentages per file"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- UNSTABLE LOCK EXPLANATION (Full contrast, outside dimmed container) -->
+    <div id="locked-notice" class="locked-notice" role="note" hidden>
+      <div class="locked-notice-lead">
+        <span class="locked-badge">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+            <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+          </svg>
+          DRIFT DIFF LOCKED
+        </span>
+        <span>Reconciliation against <code>coverage.lock</code> is blocked while Run 1 and Run 2 disagree. Fix the divergent line above and re-run <code>cove plan</code>.</span>
+      </div>
+    </div>
+
+    <!-- 6. SOURCE DRIFT INSPECTOR -->
+    <section id="inspector-section" class="panel" aria-labelledby="inspector-heading">
+      <div class="panel-header">
+        <div class="panel-title-wrap">
+          <h2 id="inspector-heading" class="panel-title">Source Drift Inspector</h2>
+          <p id="inspector-subtitle" class="panel-subtitle">Filter by drift class or inspect exact `#ifdef __QNX__` execution counts against coverage.lock.</p>
+        </div>
+        <button type="button" id="file-copy-btn" class="btn btn-subtle" data-copy="cove plan --file fixtures/hal_qnx.c">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+          </svg>
+          <span class="btn-label">Copy: cove plan --file fixtures/hal_qnx.c</span>
+        </button>
+      </div>
+
+      <!-- Filter Chips Toolbar -->
+      <div class="filter-toolbar">
+        <div id="filter-chips" class="chip-group" role="group" aria-label="Filter drift items by class"></div>
+        <button type="button" id="drift-only-toggle" class="btn btn-subtle" aria-pressed="false">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>
+          </svg>
+          <span class="btn-label">Drift lines only</span>
+        </button>
+      </div>
+
+      <!-- Compact Terraform-style Drift Jump List -->
+      <div id="drift-summary-list" class="drift-summary-list" aria-label="Matching drift items"></div>
+
+      <!-- File Selector Tabs -->
+      <div class="source-file-header">
+        <div id="file-tabs" class="file-tabs" role="tablist" aria-label="Inspected source files"></div>
+        <span id="active-file-stats" class="tnum" style="font-family:var(--font-mono);font-size:0.75rem;color:var(--ink-muted);"></span>
+      </div>
+
+      <!-- C Source Code Table -->
+      <div class="code-scroll" tabindex="0" aria-label="C source code coverage view">
+        <table class="code-table">
+          <thead>
+            <tr>
+              <th scope="col" class="col-num">Line</th>
+              <th scope="col">Status</th>
+              <th scope="col" class="col-num">Lock Exp</th>
+              <th scope="col" class="col-num">Observed</th>
+              <th scope="col">Source Code</th>
+            </tr>
+          </thead>
+          <tbody id="code-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 7. COLLAPSIBLE CLI PLAN EQUIVALENT -->
+    <details class="cli-plan-details">
+      <summary class="cli-plan-summary">
+        <span>Terraform-Style CLI Plan Equivalent (Single <code>PlanResult</code> Model)</span>
+        <span style="font-family:var(--font-mono);font-size:0.75rem;color:var(--ink-muted);">Expand terminal output</span>
+      </summary>
+      <pre id="cli-plan-pre" class="cli-plan-pre"></pre>
+    </details>
+  </main>
+
+  <footer class="report-footer">
+    <span><strong>Cove</strong> — Self-contained zero-dependency HTML5 coverage drift report · QNX 8.0 x86_64 QEMU</span>
+    <span class="footer-mono">Lockfile SHA-256: 9f3a81d4e70b2a5c14f903d6e821b7a54c19e0f2d38a6b41c7e2098f5a1bc21e · Schema v1</span>
+  </footer>
+
+  <script>
+    (function () {
+      'use strict';
+
+      // =======================================================================
+      // CANONICAL REPORT FIXTURE DATA (Matches PlanResult & Gate 3 Brief)
+      // =======================================================================
+      const LOCK_SHA_FULL = '9f3a81d4e70b2a5c14f903d6e821b7a54c19e0f2d38a6b41c7e2098f5a1bc21e';
+      const LOCK_SHA_SHORT = '9f3a…c21e';
+
+      const DRIFT_META = {
+        'never-hit-qnx-only': {
+          symbol: '[!]',
+          shortSym: '!',
+          label: 'Never-Hit QNX-Only',
+          chipClass: 'bang'
+        },
+        'newly-uncovered': {
+          symbol: '[-]',
+          shortSym: '-',
+          label: 'Newly Uncovered',
+          chipClass: 'minus'
+        },
+        'covered-but-expected-zero': {
+          symbol: '[+]',
+          shortSym: '+',
+          label: 'Covered-But-Expected-Zero',
+          chipClass: 'plus'
+        },
+        'stale': {
+          symbol: '[~]',
+          shortSym: '~',
+          label: 'Stale',
+          chipClass: 'tilde'
+        }
+      };
+
+      const SOURCE_FILES = {
+        'fixtures/hal_qnx.c': {
+          path: 'fixtures/hal_qnx.c',
+          role: 'Seeded QNX 8.0 HAL fixture (#ifdef __QNX__ IPC + watchdog)',
+          totalLines: 50,
+          lockCovered: 45,
+          driftCovered: 42,
+          passCovered: 45,
+          lines: [
+            { ln: 1,  code: '#include <stdint.h>', qnx: false, exp: null, obsDrift: null, obsPass: null },
+            { ln: 2,  code: '#include <errno.h>', qnx: false, exp: null, obsDrift: null, obsPass: null },
+            { ln: 3,  code: '#ifdef __QNX__', qnx: true, exp: null, obsDrift: null, obsPass: null },
+            { ln: 4,  code: '#include <sys/neutrino.h>', qnx: true, exp: null, obsDrift: null, obsPass: null },
+            { ln: 5,  code: '#include <time.h>', qnx: true, exp: null, obsDrift: null, obsPass: null },
+            { ln: 6,  code: '#endif', qnx: true, exp: null, obsDrift: null, obsPass: null },
+            { ln: 18, code: 'int hal_dispatch_frame(int coid, const hal_pkt_t *pkt) {', qnx: false, exp: 3, obsDrift: 3, obsPass: 3 },
+            { ln: 19, code: '    if (pkt == NULL || pkt->len == 0) { return -EINVAL; }', qnx: false, exp: 3, obsDrift: 3, obsPass: 3 },
+            { ln: 38, code: '#ifdef __QNX__', qnx: true, exp: null, obsDrift: null, obsPass: null },
+            { ln: 39, code: '    struct _pulse reply;', qnx: true, exp: null, obsDrift: null, obsPass: null },
+            { ln: 40, code: '    int rc = MsgSend(coid, pkt, sizeof(*pkt), &reply, sizeof(reply));', qnx: true, exp: 3, obsDrift: 3, obsPass: 3 },
+            { ln: 41, code: '    if (rc == -1 && errno == ETIMEDOUT) {', qnx: true, exp: 1, obsDrift: 1, obsPass: 1 },
+            {
+              ln: 42,
+              code: '        return qnx_recover_channel(coid, reply.code);',
+              qnx: true,
+              exp: 1,
+              obsDrift: 0,
+              obsPass: 1,
+              driftClass: 'never-hit-qnx-only',
+              note: 'Compiled out under Linux gcov; executed 0 times inside QNX 8.0 x86_64 QEMU (locked at 1 hit).'
+            },
+            { ln: 43, code: '    }', qnx: true, exp: null, obsDrift: null, obsPass: null },
+            { ln: 44, code: '    return (rc == 0) ? 0 : -errno;', qnx: true, exp: 3, obsDrift: 3, obsPass: 3 },
+            { ln: 45, code: '#else', qnx: false, exp: null, obsDrift: null, obsPass: null },
+            { ln: 46, code: '    return linux_stub_dispatch(pkt); /* Linux host mock */', qnx: false, exp: null, obsDrift: null, obsPass: null },
+            { ln: 47, code: '#endif', qnx: false, exp: null, obsDrift: null, obsPass: null },
+            { ln: 65, code: 'int hal_verify_crc(const hal_pkt_t *pkt) {', qnx: false, exp: 3, obsDrift: 3, obsPass: 3 },
+            { ln: 66, code: '    if (pkt->crc32 != hal_crc32(pkt->payload, pkt->len)) {', qnx: false, exp: 3, obsDrift: 3, obsPass: 3 },
+            {
+              ln: 67,
+              code: '        hal_log_fault("watchdog_crc_mismatch", pkt->seq);',
+              qnx: false,
+              exp: 1,
+              obsDrift: 0,
+              obsPass: 1,
+              driftClass: 'newly-uncovered',
+              note: 'Expected >= 1 hit from coverage.lock, but observed 0 hits in both QEMU harvests.'
+            },
+            { ln: 68, code: '        return -EBADMSG;', qnx: false, exp: 1, obsDrift: 1, obsPass: 1 },
+            { ln: 69, code: '    }', qnx: false, exp: null, obsDrift: null, obsPass: null },
+            { ln: 76, code: '#ifdef __QNX__', qnx: true, exp: null, obsDrift: null, obsPass: null },
+            { ln: 77, code: 'void hal_sync_ring(hal_ctx_t *ctx, int status) {', qnx: true, exp: 2, obsDrift: 2, obsPass: 2 },
+            { ln: 78, code: '    if (status == HAL_RING_OVERFLOW) {', qnx: true, exp: 2, obsDrift: 2, obsPass: 2 },
+            {
+              ln: 79,
+              code: '        hal_trace_fallback_ring(ctx, status);',
+              qnx: true,
+              exp: 0,
+              obsDrift: 2,
+              obsPass: 0,
+              driftClass: 'covered-but-expected-zero',
+              note: 'Locked as dead/unreachable (expected 0), yet observed 2 hits during deterministic test sequence.'
+            },
+            { ln: 80, code: '    }', qnx: true, exp: null, obsDrift: null, obsPass: null },
+            { ln: 86, code: 'int qnx_watchdog_arm(uint64_t ns_budget) {', qnx: true, exp: 2, obsDrift: 2, obsPass: 2 },
+            { ln: 87, code: '    uint64_t ts = 0;', qnx: true, exp: 2, obsDrift: 2, obsPass: 2 },
+            { ln: 88, code: '    if (ClockTime(CLOCK_MONOTONIC, NULL, &ts) == 0) {', qnx: true, exp: 2, obsDrift: 2, obsPass: 2 },
+            { ln: 89, code: '        return (ts + ns_budget) > ts ? 0 : -EOVERFLOW;', qnx: true, exp: 2, obsDrift: 2, obsPass: 2 },
+            { ln: 90, code: '    }', qnx: true, exp: null, obsDrift: null, obsPass: null },
+            { ln: 91, code: '#endif', qnx: true, exp: null, obsDrift: null, obsPass: null },
+            {
+              ln: 104,
+              code: '/* [stale coverage.lock entry] hal_legacy_ser_flush() removed from source */',
+              qnx: false,
+              exp: 1,
+              obsDrift: null,
+              obsPass: null,
+              driftClass: 'stale',
+              staleOnly: true,
+              note: 'Line 104 exists in fixtures/coverage.lock (expected 1 hit) but no longer exists in fixtures/hal_qnx.c.'
+            }
+          ]
+        },
+        'qnx_agent/coverage_resmgr.c': {
+          path: 'qnx_agent/coverage_resmgr.c',
+          role: 'Native user-space /dev/coverage QNX resource manager',
+          totalLines: 64,
+          lockCovered: 62,
+          driftCovered: 62,
+          passCovered: 62,
+          lines: [
+            { ln: 12, code: '#include <sys/neutrino.h>', qnx: true, exp: null, obsDrift: null, obsPass: null },
+            { ln: 13, code: '#include <sys/dispatch.h>', qnx: true, exp: null, obsDrift: null, obsPass: null },
+            { ln: 28, code: 'int cov_resmgr_loop(void) {', qnx: true, exp: 1, obsDrift: 1, obsPass: 1 },
+            { ln: 29, code: '    int chid = ChannelCreate(_NTO_CHF_DISCONNECT);', qnx: true, exp: 1, obsDrift: 1, obsPass: 1 },
+            { ln: 30, code: '    if (chid == -1) { return -errno; }', qnx: true, exp: 1, obsDrift: 1, obsPass: 1 },
+            { ln: 31, code: '    while (!g_flushed) {', qnx: true, exp: 14, obsDrift: 14, obsPass: 14 },
+            { ln: 32, code: '        int rcvid = MsgReceive(chid, &msg, sizeof(msg), NULL);', qnx: true, exp: 14, obsDrift: 14, obsPass: 14 },
+            { ln: 33, code: '        if (msg.type == COV_MSG_FLUSH) {', qnx: true, exp: 1, obsDrift: 1, obsPass: 1 },
+            { ln: 34, code: '            cov_emit_framed_uart("/dev/ser1", g_ring, g_ring_len);', qnx: true, exp: 1, obsDrift: 1, obsPass: 1 },
+            { ln: 35, code: '            MsgReply(rcvid, EOK, NULL, 0);', qnx: true, exp: 1, obsDrift: 1, obsPass: 1 },
+            { ln: 36, code: '            g_flushed = 1;', qnx: true, exp: 1, obsDrift: 1, obsPass: 1 },
+            { ln: 37, code: '        }', qnx: true, exp: null, obsDrift: null, obsPass: null },
+            { ln: 38, code: '    }', qnx: true, exp: null, obsDrift: null, obsPass: null },
+            { ln: 39, code: '    return 0;', qnx: true, exp: 1, obsDrift: 1, obsPass: 1 },
+            { ln: 40, code: '}', qnx: true, exp: null, obsDrift: null, obsPass: null }
+          ]
+        },
+        'fixtures/ipc_watchdog.c': {
+          path: 'fixtures/ipc_watchdog.c',
+          role: 'Deterministic IPC heartbeat harness for dual-harvest checks',
+          totalLines: 40,
+          lockCovered: 38,
+          driftCovered: 38,
+          passCovered: 38,
+          lines: [
+            { ln: 10, code: 'int ipc_watchdog_step(int coid, uint32_t seq) {', qnx: false, exp: 4, obsDrift: 4, obsPass: 4 },
+            { ln: 11, code: '    watchdog_req_t req = { .seq = seq, .flags = WD_FIXED_SEED };', qnx: false, exp: 4, obsDrift: 4, obsPass: 4 },
+            { ln: 12, code: '#ifdef __QNX__', qnx: true, exp: null, obsDrift: null, obsPass: null },
+            { ln: 13, code: '    int rc = MsgSendPulse(coid, SIGEV_PULSE_PRIO_INHERIT, WD_CODE, (int)seq);', qnx: true, exp: 4, obsDrift: 4, obsPass: 4 },
+            { ln: 14, code: '    return (rc == 0) ? 0 : -errno;', qnx: true, exp: 4, obsDrift: 4, obsPass: 4 },
+            { ln: 15, code: '#else', qnx: false, exp: null, obsDrift: null, obsPass: null },
+            { ln: 16, code: '    return 0;', qnx: false, exp: null, obsDrift: null, obsPass: null },
+            { ln: 17, code: '#endif', qnx: false, exp: null, obsDrift: null, obsPass: null },
+            { ln: 18, code: '}', qnx: false, exp: null, obsDrift: null, obsPass: null }
+          ]
+        }
+      };
+
+      const FILE_ORDER = [
+        'fixtures/hal_qnx.c',
+        'qnx_agent/coverage_resmgr.c',
+        'fixtures/ipc_watchdog.c'
+      ];
+
+      // =======================================================================
+      // APPLICATION STATE & THEME MANAGEMENT
+      // =======================================================================
+      const urlParams = new URLSearchParams(window.location.search);
+      const colorSchemeQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+
+      function readSavedTheme() {
+        try {
+          const saved = window.localStorage.getItem('cove-theme');
+          if (saved === 'light' || saved === 'dark') return saved;
+        } catch (_e) {
+          // Ignore storage restrictions under file://
+        }
+        return null;
+      }
+
+      function resolveInitialTheme() {
+        const attr = document.documentElement.getAttribute('data-theme');
+        if (attr === 'light' || attr === 'dark') return attr;
+        const saved = readSavedTheme();
+        if (saved) return saved;
+        return colorSchemeQuery && colorSchemeQuery.matches ? 'dark' : 'light';
+      }
+
+      const state = {
+        theme: resolveInitialTheme(), // 'light' | 'dark'
+        themeExplicit: Boolean(readSavedTheme()),
+        verdict: 'DRIFT',           // 'DRIFT' | 'UNSTABLE' | 'PASS'
+        demoMode: urlParams.get('demo') === '1',
+        activeFilter: 'all',        // 'all' | 'never-hit-qnx-only' | 'newly-uncovered' | 'covered-but-expected-zero' | 'stale'
+        activeFile: 'fixtures/hal_qnx.c',
+        driftOnly: false,
+        passExpanded: false
+      };
+
+      function applyTheme(nextTheme, persist) {
+        state.theme = nextTheme === 'dark' ? 'dark' : 'light';
+        document.documentElement.setAttribute('data-theme', state.theme);
+        if (persist) {
+          state.themeExplicit = true;
+          try {
+            window.localStorage.setItem('cove-theme', state.theme);
+          } catch (_e) {
+            // Ignore storage restrictions under file://
+          }
+        }
+        document.querySelectorAll('[data-theme-btn]').forEach(function (btn) {
+          btn.setAttribute('aria-pressed', String(btn.getAttribute('data-theme-btn') === state.theme));
+        });
+      }
+
+      if (colorSchemeQuery && colorSchemeQuery.addEventListener) {
+        colorSchemeQuery.addEventListener('change', function (evt) {
+          if (!state.themeExplicit) {
+            applyTheme(evt.matches ? 'dark' : 'light', false);
+          }
+        });
+      }
+
+      // =======================================================================
+      // SVG ICON HELPERS (Consistent 1.75px stroke — no emoji/unicode glyphs)
+      // =======================================================================
+      function svgIcon(name, cls) {
+        const c = cls || 'icon';
+        const paths = {
+          'alert-octagon': '<polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>',
+          'check-circle': '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>',
+          'check': '<polyline points="20 6 9 17 4 12"/>',
+          'copy': '<rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+          'lock': '<rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+          'x-circle': '<circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/>',
+          'chevron-down': '<polyline points="6 9 12 15 18 9"/>',
+          'chevron-up': '<polyline points="18 15 12 9 6 15"/>'
+        };
+        return '<svg class="' + c + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (paths[name] || '') + '</svg>';
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      // Safe lightweight C syntax highlighter (operates on escaped text)
+      function highlightC(raw) {
+        let s = escapeHtml(raw);
+        if (/^\s*\/\*/.test(raw)) {
+          return '<span class="tok-cm">' + s + '</span>';
+        }
+        // Highlight inline block comments
+        s = s.replace(/(\/\*.*?\*\/)/g, '<span class="tok-cm">$1</span>');
+        // Preprocessor directives
+        s = s.replace(/^(\s*#(?:include|ifdef|ifndef|if|else|elif|endif)\b)/, '<span class="tok-pp">$1</span>');
+        // Strings
+        s = s.replace(/(&quot;[^&]*?&quot;)/g, '<span class="tok-str">$1</span>');
+        // C keywords
+        s = s.replace(/\b(int|void|const|return|if|else|while|struct|uint32_t|uint64_t|NULL)\b/g, '<span class="tok-kw">$1</span>');
+        // QNX / Cove key functions
+        s = s.replace(/\b(MsgSend|MsgSendPulse|MsgReceive|MsgReply|ChannelCreate|ClockTime|qnx_recover_channel|hal_log_fault|hal_trace_fallback_ring|cov_emit_framed_uart)\b/g, '<span class="tok-fn">$1</span>');
+        return s;
+      }
+
+      function announce(msg) {
+        const live = document.getElementById('live-status');
+        live.textContent = '';
+        window.requestAnimationFrame(function () {
+          live.textContent = msg;
+        });
+      }
+
+      // =======================================================================
+      // CLIPBOARD COPY WITH FILE:// FALLBACK
+      // =======================================================================
+      function copyText(text, btn) {
+        function markCopied() {
+          if (btn) {
+            const label = btn.querySelector('.btn-label');
+            const orig = btn.getAttribute('data-orig-label') || (label ? label.textContent : '');
+            if (!btn.getAttribute('data-orig-label')) {
+              btn.setAttribute('data-orig-label', orig);
+            }
+            btn.setAttribute('data-copied', 'true');
+            if (label) {
+              label.textContent = 'Copied';
+            }
+            window.clearTimeout(btn._copyTimer);
+            btn._copyTimer = window.setTimeout(function () {
+              btn.removeAttribute('data-copied');
+              if (label) {
+                label.textContent = btn.getAttribute('data-orig-label');
+              }
+            }, 1800);
+          }
+          announce('Copied to clipboard: ' + text);
+        }
+
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(markCopied, function () {
+            fallbackCopy(text, markCopied);
+          });
+        } else {
+          fallbackCopy(text, markCopied);
+        }
+      }
+
+      function fallbackCopy(text, onDone) {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand('copy');
+        } catch (_e) {
+          // Best effort in restricted contexts
+        }
+        document.body.removeChild(ta);
+        onDone();
+      }
+
+      // =======================================================================
+      // DERIVED DRIFT ITEMS
+      // =======================================================================
+      function getDriftItems() {
+        if (state.verdict === 'PASS') return [];
+        const items = [];
+        FILE_ORDER.forEach(function (fileKey) {
+          const f = SOURCE_FILES[fileKey];
+          f.lines.forEach(function (line) {
+            if (line.driftClass) {
+              items.push({
+                file: f.path,
+                line: line.ln,
+                driftClass: line.driftClass,
+                qnx: line.qnx,
+                exp: line.exp,
+                obs: line.obsDrift,
+                note: line.note,
+                code: line.code
+              });
+            }
+          });
+        });
+        return items;
+      }
+
+      // =======================================================================
+      // RENDERERS
+      // =======================================================================
+      function renderDemoBanner() {
+        const banner = document.getElementById('demo-banner');
+        const toggleBtn = document.getElementById('demo-toggle-btn');
+        banner.hidden = !state.demoMode;
+        toggleBtn.setAttribute('aria-pressed', String(state.demoMode));
+      }
+
+      function renderVerdictAndCli() {
+        const banner = document.getElementById('verdict-banner');
+        const badge = document.getElementById('verdict-badge');
+        const exitPill = document.getElementById('exit-pill');
+        const harvestPill = document.getElementById('harvest-pill');
+        const heading = document.getElementById('verdict-heading');
+        const subline = document.getElementById('verdict-subline');
+        const primaryCmd = document.getElementById('primary-cli-cmd');
+        const primaryCopyBtn = document.getElementById('primary-copy-btn');
+        const hintsEl = document.getElementById('cli-hints');
+
+        banner.setAttribute('data-verdict', state.verdict);
+
+        const baseRepro = state.demoMode
+          ? 'python3 -m cove plan --demo --lock fixtures/coverage.lock --html out/report.html'
+          : 'cove plan --ifs build/cove-x86_64.ifs --lock fixtures/coverage.lock --html out/report.html';
+
+        if (state.verdict === 'DRIFT') {
+          banner.removeAttribute('role');
+          badge.className = 'status-badge fail';
+          badge.innerHTML = svgIcon('alert-octagon', 'icon') + '<span>[DRIFT]</span>';
+          exitPill.className = 'exit-pill fail tnum';
+          exitPill.textContent = 'Exit 1';
+          harvestPill.className = 'harvest-pill matched tnum';
+          harvestPill.innerHTML = svgIcon('check-circle', 'icon') + '<span>Run 1: 142 hits == Run 2: 142 hits</span>';
+          heading.textContent = 'QNX-only coverage: 84.0% (-6.0 pp vs lock) | 4 drift items';
+          subline.textContent = 'Both QEMU harvests matched exactly. Reconciliation against fixtures/coverage.lock flagged 1 never-hit QNX-only line, 1 newly uncovered line, 1 unexpected hit, and 1 stale lockfile entry.';
+
+          primaryCmd.textContent = baseRepro;
+          primaryCopyBtn.setAttribute('data-copy', baseRepro);
+          hintsEl.innerHTML =
+            renderHintChip('Update lockfile', 'cove apply --lock fixtures/coverage.lock', 'Saves coverage.lock.bak automatically') +
+            renderHintChip('Restore baseline', 'cove undo --lock fixtures/coverage.lock', 'Reverts to coverage.lock.bak');
+        } else if (state.verdict === 'UNSTABLE') {
+          banner.setAttribute('role', 'alert');
+          badge.className = 'status-badge fail';
+          badge.innerHTML = svgIcon('x-circle', 'icon') + '<span>[UNSTABLE]</span>';
+          exitPill.className = 'exit-pill fail tnum';
+          exitPill.textContent = 'Exit 1';
+          harvestPill.className = 'harvest-pill mismatch tnum';
+          harvestPill.innerHTML = svgIcon('alert-octagon', 'icon') + '<span>Run 1: 142 hits != Run 2: 141 hits</span>';
+          heading.textContent = 'Exit 1 — Dual-harvest mismatch detected; drift diff blocked';
+          subline.textContent = 'Harvest 1 and Harvest 2 disagreed on fixtures/hal_qnx.c:88. Cove failed closed and locked the drift table so non-deterministic QNX runs cannot pass CI.';
+
+          const unstableCmd = state.demoMode
+            ? 'python3 -m cove plan --demo-unstable --lock fixtures/coverage.lock --html out/report.html'
+            : 'cove plan --debug-serial --ifs build/cove-x86_64.ifs --lock fixtures/coverage.lock';
+          primaryCmd.textContent = unstableCmd;
+          primaryCopyBtn.setAttribute('data-copy', unstableCmd);
+          hintsEl.innerHTML =
+            renderHintChip('Inspect UART frames', 'cove plan --debug-serial --ifs build/cove-x86_64.ifs', 'Prints last 15 /dev/ser1 lines') +
+            renderHintChip('Verify offline fixture', 'python3 -m cove plan --demo --lock fixtures/coverage.lock --html out/report.html', 'Deterministic baseline replay');
+        } else {
+          banner.removeAttribute('role');
+          badge.className = 'status-badge pass';
+          badge.innerHTML = svgIcon('check-circle', 'icon') + '<span>[PASS]</span>';
+          exitPill.className = 'exit-pill pass tnum';
+          exitPill.textContent = 'Exit 0';
+          harvestPill.className = 'harvest-pill matched tnum';
+          harvestPill.innerHTML = svgIcon('check-circle', 'icon') + '<span>Run 1: 145 hits == Run 2: 145 hits</span>';
+          heading.textContent = '0 drift lines vs coverage.lock · QNX-only coverage: 90.0%';
+          subline.textContent = 'Both QEMU harvests matched exactly and every locked executable line across all 3 target files satisfied fixtures/coverage.lock.';
+
+          primaryCmd.textContent = baseRepro;
+          primaryCopyBtn.setAttribute('data-copy', baseRepro);
+          hintsEl.innerHTML =
+            renderHintChip('Re-lock after intentional edit', 'cove apply --lock fixtures/coverage.lock', 'Writes sorted JSON + SHA-256') +
+            renderHintChip('Rollback prior lockfile', 'cove undo --lock fixtures/coverage.lock', 'Restores coverage.lock.bak');
+        }
+      }
+
+      function renderHintChip(label, cmd, desc) {
+        return (
+          '<div class="cli-hint-item">' +
+            '<span>' + escapeHtml(label) + ':</span>' +
+            '<code>' + escapeHtml(cmd) + '</code>' +
+            '<span style="color:var(--ink-muted);">(' + escapeHtml(desc) + ')</span>' +
+            '<button type="button" class="btn btn-subtle" data-copy="' + escapeHtml(cmd) + '" aria-label="Copy ' + escapeHtml(cmd) + '">' +
+              svgIcon('copy', 'icon icon-sm') +
+              '<span class="btn-label">Copy</span>' +
+            '</button>' +
+          '</div>'
+        );
+      }
+
+      function renderKpis() {
+        const grid = document.getElementById('kpi-grid');
+        let cards;
+
+        if (state.verdict === 'DRIFT') {
+          cards = [
+            {
+              label: 'QNX-Only Hit',
+              cueClass: 'fail',
+              cueText: '[DRIFT]',
+              value: '42 / 50',
+              unit: 'lines',
+              valClass: 'tnum',
+              deltaClass: 'neg',
+              delta: '-3 vs lock (45/50)',
+              extra: '84.0% (-6.0 pp)'
+            },
+            {
+              label: 'Drift Items',
+              cueClass: 'fail',
+              cueText: '[FAIL]',
+              value: '4',
+              unit: 'total',
+              valClass: 'fail-text tnum',
+              deltaClass: 'neg',
+              delta: '1 never-hit QNX-only (!)',
+              extra: '1 (-) · 1 (+) · 1 (~)'
+            },
+            {
+              label: 'Dual-Harvest Status',
+              cueClass: 'pass',
+              cueText: '[PASS]',
+              value: 'MATCHED',
+              unit: '',
+              valClass: 'mono pass-text',
+              deltaClass: 'ok',
+              delta: '142 == 142 hits',
+              extra: '2/2 QEMU runs'
+            },
+            {
+              label: 'Lockfile Baseline',
+              cueClass: 'indigo',
+              cueText: 'v1',
+              value: 'coverage.lock',
+              unit: '',
+              valClass: 'mono',
+              deltaClass: 'neutral',
+              isHash: true,
+              extra: '3 target files'
+            }
+          ];
+        } else if (state.verdict === 'UNSTABLE') {
+          cards = [
+            {
+              label: 'QNX-Only Hit',
+              cueClass: 'fail',
+              cueText: '[UNSTABLE]',
+              value: 'Blocked',
+              unit: '/ 50 lines',
+              valClass: 'fail-text',
+              deltaClass: 'neg',
+              delta: 'Diff gated on match',
+              extra: 'Lock: 45/50'
+            },
+            {
+              label: 'Drift Items',
+              cueClass: 'fail',
+              cueText: 'LOCKED',
+              value: '—',
+              unit: 'suppressed',
+              valClass: 'fail-text tnum',
+              deltaClass: 'neg',
+              delta: '1 divergent line',
+              extra: 'Exit 1'
+            },
+            {
+              label: 'Dual-Harvest Status',
+              cueClass: 'fail',
+              cueText: '[FAIL]',
+              value: 'MISMATCH',
+              unit: '',
+              valClass: 'mono fail-text',
+              deltaClass: 'neg',
+              delta: '142 != 141 hits',
+              extra: 'hal_qnx.c:88'
+            },
+            {
+              label: 'Lockfile Baseline',
+              cueClass: 'indigo',
+              cueText: 'v1',
+              value: 'coverage.lock',
+              unit: '',
+              valClass: 'mono',
+              deltaClass: 'neutral',
+              isHash: true,
+              extra: '3 target files'
+            }
+          ];
+        } else {
+          cards = [
+            {
+              label: 'QNX-Only Hit',
+              cueClass: 'pass',
+              cueText: '[PASS]',
+              value: '45 / 50',
+              unit: 'lines',
+              valClass: 'tnum',
+              deltaClass: 'ok',
+              delta: '0 vs lock (45/50)',
+              extra: '90.0% (+0.0 pp)'
+            },
+            {
+              label: 'Drift Items',
+              cueClass: 'pass',
+              cueText: '[PASS]',
+              value: '0',
+              unit: 'total',
+              valClass: 'pass-text tnum',
+              deltaClass: 'ok',
+              delta: '0 never-hit QNX-only',
+              extra: 'Exit 0'
+            },
+            {
+              label: 'Dual-Harvest Status',
+              cueClass: 'pass',
+              cueText: '[PASS]',
+              value: 'MATCHED',
+              unit: '',
+              valClass: 'mono pass-text',
+              deltaClass: 'ok',
+              delta: '145 == 145 hits',
+              extra: '2/2 QEMU runs'
+            },
+            {
+              label: 'Lockfile Baseline',
+              cueClass: 'indigo',
+              cueText: 'v1',
+              value: 'coverage.lock',
+              unit: '',
+              valClass: 'mono',
+              deltaClass: 'neutral',
+              isHash: true,
+              extra: '3 target files'
+            }
+          ];
+        }
+
+        grid.innerHTML = cards.map(function (c) {
+          const footLeft = c.isHash
+            ? '<button type="button" class="hash-btn" data-copy="' + LOCK_SHA_FULL + '" title="Full SHA-256: ' + LOCK_SHA_FULL + ' (click to copy)"><span class="btn-label">SHA-256: ' + LOCK_SHA_SHORT + '</span></button>'
+            : '<span class="kpi-delta ' + c.deltaClass + ' tnum">' + escapeHtml(c.delta) + '</span>';
+
+          return (
+            '<article class="kpi-card">' +
+              '<div class="kpi-head">' +
+                '<h2 class="kpi-label">' + escapeHtml(c.label) + '</h2>' +
+                '<span class="kpi-cue ' + c.cueClass + '">' + escapeHtml(c.cueText) + '</span>' +
+              '</div>' +
+              '<div class="kpi-value-row">' +
+                '<span class="kpi-value ' + c.valClass + '">' + escapeHtml(c.value) + '</span>' +
+                (c.unit ? '<span class="kpi-unit">' + escapeHtml(c.unit) + '</span>' : '') +
+              '</div>' +
+              '<div class="kpi-foot">' +
+                footLeft +
+                '<span class="tnum" style="color:var(--ink-muted);">' + escapeHtml(c.extra) + '</span>' +
+              '</div>' +
+            '</article>'
+          );
+        }).join('');
+      }
+
+      function renderDivergenceAndLocks() {
+        const divSec = document.getElementById('divergence-section');
+        const lockedNotice = document.getElementById('locked-notice');
+        const inspector = document.getElementById('inspector-section');
+
+        const isUnstable = state.verdict === 'UNSTABLE';
+        divSec.hidden = !isUnstable;
+        lockedNotice.hidden = !isUnstable;
+
+        if (isUnstable) {
+          inspector.classList.add('drift-inspector-locked');
+          inspector.setAttribute('aria-disabled', 'true');
+          inspector.setAttribute('inert', '');
+        } else {
+          inspector.classList.remove('drift-inspector-locked');
+          inspector.removeAttribute('aria-disabled');
+          inspector.removeAttribute('inert');
+        }
+      }
+
+      function renderBarChart() {
+        const passWrap = document.getElementById('pass-collapse-wrap');
+        const contentWrap = document.getElementById('unchanged-files-content');
+        const toggleBtn = document.getElementById('toggle-unchanged-btn');
+        const rowsEl = document.getElementById('chart-rows');
+
+        if (state.verdict === 'PASS') {
+          passWrap.hidden = false;
+          contentWrap.hidden = !state.passExpanded;
+          toggleBtn.setAttribute('aria-expanded', String(state.passExpanded));
+          toggleBtn.innerHTML =
+            svgIcon(state.passExpanded ? 'chevron-up' : 'chevron-down', 'icon icon-sm') +
+            '<span class="btn-label">' + (state.passExpanded ? 'Hide unchanged files' : 'Show 3 unchanged files') + '</span>';
+        } else {
+          passWrap.hidden = true;
+          contentWrap.hidden = false;
+        }
+
+        rowsEl.innerHTML = FILE_ORDER.map(function (key) {
+          const f = SOURCE_FILES[key];
+          const covered = state.verdict === 'PASS' ? f.passCovered : f.driftCovered;
+          const pct = (covered / f.totalLines) * 100;
+          const lockPct = (f.lockCovered / f.totalLines) * 100;
+          const ppDelta = pct - lockPct;
+          const isCurrent = state.activeFile === f.path;
+          const hasDrift = state.verdict !== 'PASS' && covered !== f.lockCovered;
+          const deltaLabel = hasDrift
+            ? ppDelta.toFixed(1) + ' pp'
+            : '0.0 pp';
+
+          return (
+            '<div role="listitem">' +
+              '<button type="button" class="chart-row-btn" data-select-file="' + escapeHtml(f.path) + '" aria-current="' + (isCurrent ? 'true' : 'false') + '">' +
+                '<div class="chart-file-meta">' +
+                  '<span class="chart-file-name" title="' + escapeHtml(f.path) + '">' + escapeHtml(f.path) + '</span>' +
+                  '<span class="chart-file-sub">' + escapeHtml(f.role) + '</span>' +
+                '</div>' +
+                '<div class="bar-track" aria-label="' + escapeHtml(f.path) + ' coverage ' + pct.toFixed(1) + ' percent, lockfile baseline ' + lockPct.toFixed(1) + ' percent">' +
+                  '<span class="bar-gridline" style="left:25%;"></span>' +
+                  '<span class="bar-gridline" style="left:50%;"></span>' +
+                  '<span class="bar-gridline" style="left:75%;"></span>' +
+                  '<span class="bar-gridline" style="left:100%;"></span>' +
+                  '<div class="bar-fill" style="width:' + pct.toFixed(1) + '%;"></div>' +
+                  '<div class="bar-lock-marker" style="left:' + lockPct.toFixed(1) + '%;" title="coverage.lock baseline: ' + lockPct.toFixed(1) + '%"></div>' +
+                '</div>' +
+                '<div class="chart-values">' +
+                  '<span class="chart-pct">' + pct.toFixed(1) + '%</span>' +
+                  '<span class="chart-lines">(' + covered + '/' + f.totalLines + ')</span>' +
+                  '<span class="delta-pill ' + (hasDrift ? 'drift' : 'clean') + '">' + escapeHtml(deltaLabel) + '</span>' +
+                '</div>' +
+              '</button>' +
+            '</div>'
+          );
+        }).join('');
+      }
+
+      function renderInspector() {
+        const allDrifts = getDriftItems();
+        const counts = {
+          all: allDrifts.length,
+          'never-hit-qnx-only': 0,
+          'newly-uncovered': 0,
+          'covered-but-expected-zero': 0,
+          'stale': 0
+        };
+        allDrifts.forEach(function (d) {
+          counts[d.driftClass] = (counts[d.driftClass] || 0) + 1;
+        });
+
+        // Filter Chips
+        const chipsEl = document.getElementById('filter-chips');
+        const chipSpecs = [
+          { id: 'all', label: 'All', sym: null, cls: '' },
+          { id: 'never-hit-qnx-only', label: 'Never-Hit QNX-Only', sym: '!', cls: 'bang' },
+          { id: 'newly-uncovered', label: 'Newly Uncovered', sym: '-', cls: 'minus' },
+          { id: 'covered-but-expected-zero', label: 'Covered-But-Expected-Zero', sym: '+', cls: 'plus' },
+          { id: 'stale', label: 'Stale', sym: '~', cls: 'tilde' }
+        ];
+
+        chipsEl.innerHTML = chipSpecs.map(function (chip) {
+          const active = state.activeFilter === chip.id;
+          return (
+            '<button type="button" class="filter-chip" data-filter="' + chip.id + '" aria-pressed="' + String(active) + '">' +
+              (chip.sym ? '<span class="chip-sym ' + chip.cls + '">(' + chip.sym + ')</span>' : '') +
+              '<span>' + escapeHtml(chip.label) + '</span>' +
+              '<span class="chip-count">' + counts[chip.id] + '</span>' +
+            '</button>'
+          );
+        }).join('');
+
+        // Drift-only button state
+        const driftOnlyBtn = document.getElementById('drift-only-toggle');
+        driftOnlyBtn.setAttribute('aria-pressed', String(state.driftOnly));
+
+        // Filtered Drift Summary Jump List
+        const filteredDrifts = state.activeFilter === 'all'
+          ? allDrifts
+          : allDrifts.filter(function (d) { return d.driftClass === state.activeFilter; });
+
+        const listEl = document.getElementById('drift-summary-list');
+        if (state.verdict === 'PASS') {
+          listEl.innerHTML =
+            '<div class="empty-state" style="padding:1rem 1.25rem;display:flex;align-items:center;justify-content:center;gap:0.5rem;color:var(--pass-fg);font-weight:600;">' +
+              svgIcon('check-circle', 'icon') +
+              '<span>0 drift items across all 3 tracked files. Expand unchanged files above or inspect source tabs below.</span>' +
+            '</div>';
+        } else if (filteredDrifts.length === 0) {
+          listEl.innerHTML = '<div class="empty-state">No drift items match this filter.</div>';
+        } else {
+          listEl.innerHTML = filteredDrifts.map(function (d) {
+            const meta = DRIFT_META[d.driftClass];
+            const obsText = d.obs === null ? 'missing' : d.obs + ' hits';
+            return (
+              '<div class="drift-jump-row">' +
+                '<span class="drift-badge ' + d.driftClass + '">' + escapeHtml(meta.symbol) + ' ' + escapeHtml(meta.label) + '</span>' +
+                '<button type="button" class="drift-loc-btn" data-jump-file="' + escapeHtml(d.file) + '" data-jump-line="' + d.line + '">' +
+                  escapeHtml(d.file) + ':' + d.line +
+                '</button>' +
+                '<span class="drift-reason">' + escapeHtml(d.note) + '</span>' +
+                '<span class="drift-counts">exp ' + d.exp + ' · obs ' + escapeHtml(obsText) + '</span>' +
+              '</div>'
+            );
+          }).join('');
+        }
+
+        // File Tabs
+        const tabsEl = document.getElementById('file-tabs');
+        tabsEl.innerHTML = FILE_ORDER.map(function (key) {
+          const f = SOURCE_FILES[key];
+          const fDrifts = allDrifts.filter(function (d) { return d.file === f.path; }).length;
+          const selected = state.activeFile === f.path;
+          return (
+            '<button type="button" role="tab" class="file-tab-btn" data-select-file="' + escapeHtml(f.path) + '" aria-selected="' + String(selected) + '">' +
+              '<span>' + escapeHtml(f.path) + '</span>' +
+              '<span class="file-tab-count ' + (fDrifts > 0 ? 'has-drift' : '') + '">' + fDrifts + '</span>' +
+            '</button>'
+          );
+        }).join('');
+
+        // Per-file copy command button
+        const fileCopyBtn = document.getElementById('file-copy-btn');
+        const fileCmd = 'cove plan --file ' + state.activeFile;
+        fileCopyBtn.setAttribute('data-copy', fileCmd);
+        fileCopyBtn.setAttribute('data-orig-label', 'Copy: ' + fileCmd);
+        fileCopyBtn.removeAttribute('data-copied');
+        const lbl = fileCopyBtn.querySelector('.btn-label');
+        if (lbl) lbl.textContent = 'Copy: ' + fileCmd;
+
+        // Active File Stats + Source Code Table
+        const active = SOURCE_FILES[state.activeFile];
+        const activeCovered = state.verdict === 'PASS' ? active.passCovered : active.driftCovered;
+        document.getElementById('active-file-stats').textContent =
+          activeCovered + '/' + active.totalLines + ' executable lines covered (' + ((activeCovered / active.totalLines) * 100).toFixed(1) + '%)';
+
+        const tbody = document.getElementById('code-tbody');
+        const visibleLines = active.lines.filter(function (line) {
+          if (state.verdict === 'PASS' && line.staleOnly) return false;
+          if (!state.driftOnly) return true;
+          if (state.verdict === 'PASS') return false;
+          if (!line.driftClass) return false;
+          return state.activeFilter === 'all' || line.driftClass === state.activeFilter;
+        });
+
+        if (visibleLines.length === 0) {
+          tbody.innerHTML =
+            '<tr><td colspan="5" class="empty-state">No lines match the current filter in <code>' + escapeHtml(active.path) + '</code>. Toggle "Drift lines only" off to inspect full context.</td></tr>';
+          return;
+        }
+
+        tbody.innerHTML = visibleLines.map(function (line) {
+          const isDrift = state.verdict !== 'PASS' && Boolean(line.driftClass);
+          const matchesFilter = !isDrift || state.activeFilter === 'all' || line.driftClass === state.activeFilter;
+          const showDriftStyling = isDrift && matchesFilter;
+          const obsVal = state.verdict === 'PASS' ? line.obsPass : line.obsDrift;
+
+          let rowClasses = ['code-row'];
+          if (line.qnx) rowClasses.push('qnx-block');
+          if (showDriftStyling) rowClasses.push('drift-' + line.driftClass);
+
+          let badgeHtml = '';
+          if (showDriftStyling) {
+            const meta = DRIFT_META[line.driftClass];
+            badgeHtml = '<span class="drift-badge ' + line.driftClass + '">' + escapeHtml(meta.symbol) + '</span>';
+          } else if (line.qnx && /^#ifdef __QNX__/.test(line.code.trim())) {
+            badgeHtml = '<span class="qnx-tag">QNX</span>';
+          }
+
+          const expCell = line.exp === null ? '—' : String(line.exp);
+          let obsCell = '—';
+          let obsClass = 'cell-hits';
+          if (showDriftStyling && line.driftClass === 'stale') {
+            obsCell = 'missing';
+            obsClass += ' stale-miss';
+          } else if (obsVal !== null && obsVal !== undefined) {
+            obsCell = String(obsVal);
+            if (showDriftStyling && (line.driftClass === 'never-hit-qnx-only' || line.driftClass === 'newly-uncovered')) {
+              obsClass += ' zero-bad';
+            } else if (showDriftStyling && line.driftClass === 'covered-but-expected-zero') {
+              obsClass += ' unexpected-hit';
+            }
+          }
+
+          let html =
+            '<tr id="code-ln-' + line.ln + '" class="' + rowClasses.join(' ') + '">' +
+              '<td class="cell-ln">' + line.ln + '</td>' +
+              '<td class="cell-badge">' + badgeHtml + '</td>' +
+              '<td class="cell-hits">' + escapeHtml(expCell) + '</td>' +
+              '<td class="' + obsClass + '">' + escapeHtml(obsCell) + '</td>' +
+              '<td class="cell-code">' + highlightC(line.code) + '</td>' +
+            '</tr>';
+
+          if (showDriftStyling && line.note) {
+            const meta = DRIFT_META[line.driftClass];
+            const perFileCmd = 'cove plan --file ' + active.path;
+            html +=
+              '<tr class="code-annotation-row">' +
+                '<td class="cell-ln" aria-hidden="true"></td>' +
+                '<td colspan="4">' +
+                  '<div class="annotation-box ' + line.driftClass + '">' +
+                    '<span><strong>' + escapeHtml(meta.symbol + ' ' + meta.label) + ':</strong> ' + escapeHtml(line.note) + '</span>' +
+                    '<button type="button" class="btn btn-subtle" data-copy="' + escapeHtml(perFileCmd) + '">' +
+                      svgIcon('copy', 'icon icon-sm') +
+                      '<span class="btn-label">' + escapeHtml(perFileCmd) + '</span>' +
+                    '</button>' +
+                  '</div>' +
+                '</td>' +
+              '</tr>';
+          }
+
+          return html;
+        }).join('');
+      }
+
+      function renderCliPlanPreview() {
+        const pre = document.getElementById('cli-plan-pre');
+        const demoHeader = state.demoMode
+          ? '<span class="term-warn">[DEMO MODE: CACHED QNX 8.0 FIXTURE]</span>\n'
+          : '';
+
+        if (state.verdict === 'DRIFT') {
+          pre.innerHTML =
+            demoHeader +
+            '<span class="term-muted">$ cove plan --ifs build/cove-x86_64.ifs --lock fixtures/coverage.lock --html out/report.html</span>\n' +
+            '[run 1/2] /dev/ser1 CRC32 OK · 142 hits\n' +
+            '[run 2/2] /dev/ser1 CRC32 OK · 142 hits (deterministic match)\n\n' +
+            '<span class="term-fail">[DRIFT]</span> QNX-only coverage: 84.0% (-6.0 pp vs lock) | 4 drift items | Exit 1\n\n' +
+            '  <span class="term-fail">[!]</span> fixtures/hal_qnx.c:42   never-hit-qnx-only         (exp=1, obs=0)  #ifdef __QNX__\n' +
+            '  <span class="term-fail">[-]</span> fixtures/hal_qnx.c:67   newly-uncovered            (exp=1, obs=0)\n' +
+            '  <span class="term-teal">[+]</span> fixtures/hal_qnx.c:79   covered-but-expected-zero  (exp=0, obs=2)  #ifdef __QNX__\n' +
+            '  <span class="term-warn">[~]</span> fixtures/hal_qnx.c:104  stale                      (exp=1, obs=missing)\n\n' +
+            'Report written to out/report.html\n' +
+            'Next: fix missed #ifdef __QNX__ branch or run `cove apply` (`cove undo` restores coverage.lock.bak).';
+        } else if (state.verdict === 'UNSTABLE') {
+          pre.innerHTML =
+            demoHeader +
+            '<span class="term-muted">$ cove plan --ifs build/cove-x86_64.ifs --lock fixtures/coverage.lock --html out/report.html</span>\n' +
+            '[run 1/2] /dev/ser1 CRC32 OK · 142 hits\n' +
+            '[run 2/2] /dev/ser1 CRC32 OK · 141 hits <span class="term-fail">(MISMATCH)</span>\n\n' +
+            '<span class="term-fail">[UNSTABLE]</span> Dual-harvest mismatch detected; drift diff blocked | Exit 1\n\n' +
+            '  <span class="term-fail">!=</span> fixtures/hal_qnx.c:88   run1=2, run2=1  (-1 hit)\n\n' +
+            'Report written to out/report.html\n' +
+            'Next: run `cove plan --debug-serial` to inspect raw /dev/ser1 frames.';
+        } else {
+          pre.innerHTML =
+            demoHeader +
+            '<span class="term-muted">$ cove plan --ifs build/cove-x86_64.ifs --lock fixtures/coverage.lock --html out/report.html</span>\n' +
+            '[run 1/2] /dev/ser1 CRC32 OK · 145 hits\n' +
+            '[run 2/2] /dev/ser1 CRC32 OK · 145 hits (deterministic match)\n\n' +
+            '<span class="term-pass">[PASS]</span> 0 drift lines vs coverage.lock | QNX-only coverage: 90.0% (+0.0 pp) | Exit 0\n\n' +
+            'Report written to out/report.html';
+        }
+      }
+
+      function renderAll() {
+        // Sync theme toggle & preview switcher pressed states
+        applyTheme(state.theme, false);
+        document.querySelectorAll('[data-state-btn]').forEach(function (btn) {
+          btn.setAttribute('aria-pressed', String(btn.getAttribute('data-state-btn') === state.verdict));
+        });
+
+        renderDemoBanner();
+        renderVerdictAndCli();
+        renderKpis();
+        renderDivergenceAndLocks();
+        renderBarChart();
+        renderInspector();
+        renderCliPlanPreview();
+      }
+
+      // =======================================================================
+      // EVENT DELEGATION
+      // =======================================================================
+      document.addEventListener('click', function (e) {
+        const target = e.target;
+
+        // 1. Copy buttons
+        const copyBtn = target.closest('[data-copy]');
+        if (copyBtn) {
+          copyText(copyBtn.getAttribute('data-copy'), copyBtn);
+          return;
+        }
+
+        // 1b. Light / Dark theme toggle
+        const themeBtn = target.closest('[data-theme-btn]');
+        if (themeBtn) {
+          const nextTheme = themeBtn.getAttribute('data-theme-btn');
+          if (nextTheme !== state.theme) {
+            applyTheme(nextTheme, true);
+            announce('Color theme switched to ' + nextTheme + ' mode');
+          }
+          return;
+        }
+
+        // 2. Preview verdict switcher
+        const stateBtn = target.closest('[data-state-btn]');
+        if (stateBtn) {
+          const next = stateBtn.getAttribute('data-state-btn');
+          if (next !== state.verdict) {
+            state.verdict = next;
+            state.activeFilter = 'all';
+            state.driftOnly = false;
+            state.activeFile = 'fixtures/hal_qnx.c';
+            state.passExpanded = false;
+            renderAll();
+            announce('Preview state switched to ' + next);
+          }
+          return;
+        }
+
+        // 3. ?demo=1 banner toggle
+        if (target.closest('#demo-toggle-btn')) {
+          state.demoMode = !state.demoMode;
+          renderDemoBanner();
+          renderVerdictAndCli();
+          renderCliPlanPreview();
+          announce(state.demoMode ? 'Demo mode disclosure banner enabled' : 'Demo mode disclosure banner hidden');
+          return;
+        }
+
+        // 4. PASS unchanged files expand/collapse
+        if (target.closest('#toggle-unchanged-btn')) {
+          state.passExpanded = !state.passExpanded;
+          renderBarChart();
+          announce(state.passExpanded ? 'Expanded 3 unchanged files' : 'Collapsed unchanged files');
+          return;
+        }
+
+        // 5. Filter chips
+        const filterBtn = target.closest('[data-filter]');
+        if (filterBtn) {
+          state.activeFilter = filterBtn.getAttribute('data-filter');
+          renderInspector();
+          announce('Filtered drift inspector by ' + filterBtn.textContent.trim());
+          return;
+        }
+
+        // 6. Drift lines only toggle
+        if (target.closest('#drift-only-toggle')) {
+          state.driftOnly = !state.driftOnly;
+          renderInspector();
+          announce(state.driftOnly ? 'Showing drift lines only' : 'Showing full file context');
+          return;
+        }
+
+        // 7. File selection (from bar chart or source tabs)
+        const fileBtn = target.closest('[data-select-file]');
+        if (fileBtn) {
+          const nextFile = fileBtn.getAttribute('data-select-file');
+          if (SOURCE_FILES[nextFile]) {
+            state.activeFile = nextFile;
+            renderBarChart();
+            renderInspector();
+            announce('Selected source file ' + nextFile);
+          }
+          return;
+        }
+
+        // 8. Jump to line from drift summary list
+        const jumpBtn = target.closest('[data-jump-line]');
+        if (jumpBtn) {
+          const jf = jumpBtn.getAttribute('data-jump-file');
+          const jl = jumpBtn.getAttribute('data-jump-line');
+          if (SOURCE_FILES[jf] && state.activeFile !== jf) {
+            state.activeFile = jf;
+            renderBarChart();
+            renderInspector();
+          }
+          const row = document.getElementById('code-ln-' + jl);
+          if (row) {
+            row.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });
+            row.classList.add('flash-focus');
+            window.setTimeout(function () {
+              row.classList.remove('flash-focus');
+            }, 1400);
+          }
+        }
+      });
+
+      // Arrow-key navigation inside source file tablist (WCAG / ARIA APG)
+      document.getElementById('file-tabs').addEventListener('keydown', function (e) {
+        if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') return;
+        const tabs = Array.prototype.slice.call(this.querySelectorAll('[role="tab"]'));
+        const idx = tabs.indexOf(document.activeElement);
+        if (idx === -1 || tabs.length === 0) return;
+        e.preventDefault();
+        let nextIdx = idx;
+        if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+        else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        else if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = tabs.length - 1;
+        const nextFile = tabs[nextIdx].getAttribute('data-select-file');
+        if (SOURCE_FILES[nextFile]) {
+          state.activeFile = nextFile;
+          renderBarChart();
+          renderInspector();
+          const refreshedTabs = document.querySelectorAll('#file-tabs [role="tab"]');
+          if (refreshedTabs[nextIdx]) refreshedTabs[nextIdx].focus();
+          announce('Selected source file ' + nextFile);
+        }
+      });
+
+      // Initial render
+      renderAll();
+    })();
+  </script>
+</body>
+</html>

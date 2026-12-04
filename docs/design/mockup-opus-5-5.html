@@ -1,0 +1,1991 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="description" content="Cove: locked real-time coverage plans for QNX 8.0 x86_64. Static HTML drift report, Gate 3 mockup.">
+<title>[DRIFT] Cove coverage report · fixtures/coverage.lock</title>
+<!--
+  Cove: Gate 3 HTML report mockup (Claude Opus 5.5)
+  Self-contained: inline CSS + vanilla ES6 only. No fonts, CDNs, or network requests.
+
+  Color pass (color-harmony):
+    Goal / viewing time : spot missed QNX-only lines in a 3 s verdict glance and a 3 min review.
+    Primary hue         : Blueprint Blue #1D4ED8 (precision, chalklines). Interactive accent only.
+    Scheme              : Analogous (Blueprint Blue + Steel Teal #0E7490 + Slate Indigo #3730A3),
+                          on a cool, light, low-saturation ground.
+    60-30-10            : canvas #F8FAFC / slate #E2E8F0 + white cards / blue accent.
+    Status hues         : PASS #15803D on #F0FDF4, WARN #854D0E on #FEFCE8, FAIL #B91C1C on #FEF2F2.
+                          Always paired with a text badge and an SVG icon. Never blue.
+    Data ink            : covered = Steel Teal, QNX-only scope = Slate Indigo, lock baseline = Deep Navy.
+  Measured contrast (WCAG 2.2 AA):
+    #0F172A on #F8FAFC 17.1:1 · #334155 on #FFFFFF 10.3:1 · #475569 on #F8FAFC 7.2:1
+    #1D4ED8 on #FFFFFF 6.7:1 · #FFFFFF on #1D4ED8 6.7:1 · #0E7490 on #FFFFFF 5.4:1
+    #3730A3 on #EEF2FF 9.0:1 · #FFFFFF on #B91C1C 6.5:1 · #FFFFFF on #15803D 5.0:1
+    #B91C1C on #FEF2F2 5.9:1 · #854D0E on #FEFCE8 6.6:1 · #15803D on #F0FDF4 4.8:1
+    #E2E8F0 on #0F172A 14.5:1 · #64748B borders on #FFFFFF 4.8:1 (1.4.11 UI boundary)
+-->
+<style>
+:root {
+  /* Surfaces: 60 / 30 */
+  --canvas: #F8FAFC;
+  --surface: #FFFFFF;
+  --slate: #E2E8F0;
+  --slate-soft: #F1F5F9;
+  --border: #CBD5E1;
+  --border-strong: #64748B;
+
+  /* Ink */
+  --ink: #0F172A;
+  --ink-2: #334155;
+  --ink-3: #475569;
+
+  /* Accent: 10% (interactive only) */
+  --accent: #1D4ED8;
+  --accent-hover: #1E40AF;
+  --accent-tint: #EFF6FF;
+
+  /* Analogous data hues */
+  --teal: #0E7490;
+  --indigo: #3730A3;
+  --qnx-tint: #EEF2FF;
+  --qnx-tag: #E0E7FF;
+
+  /* Semantic status (never reused as decoration) */
+  --pass: #15803D;  --pass-bg: #F0FDF4;  --pass-line: #BBF7D0;
+  --warn: #854D0E;  --warn-bg: #FEFCE8;  --warn-line: #FDE68A;
+  --fail: #B91C1C;  --fail-bg: #FEF2F2;  --fail-line: #FECACA;
+
+  /* Type */
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --text-caption: 0.75rem;   /* 12px */
+  --text-small: 0.8125rem;   /* 13px */
+  --text-ui: 0.875rem;       /* 14px */
+  --text-body: 1rem;         /* 16px */
+  --text-h3: 0.9375rem;      /* 15px */
+  --text-h2: 1.25rem;        /* 20px */
+  --text-kpi: 1.75rem;       /* 28px */
+  --text-verdict: 2rem;      /* 32px */
+
+  /* Shape */
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 14px;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  scrollbar-color: #94A3B8 var(--canvas);
+  scroll-padding-top: 1rem;
+}
+
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--ink);
+  font: 400 var(--text-body)/1.5 var(--font-sans);
+  caret-color: var(--accent);
+}
+
+::selection { background: #BFDBFE; color: var(--ink); }
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+h1, h2, h3, p { margin: 0; }
+h1, h2, h3 { text-wrap: balance; }
+p { text-wrap: pretty; }
+
+code, kbd, .mono {
+  font-family: var(--font-mono);
+  font-size: 0.9em;
+}
+
+a { color: var(--accent); text-underline-offset: 0.18em; text-decoration-thickness: from-font; }
+a:hover { color: var(--accent-hover); }
+
+button { font: inherit; color: inherit; }
+
+.vh {
+  position: absolute !important;
+  width: 1px; height: 1px;
+  margin: -1px; padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.icon {
+  width: 1em; height: 1em;
+  flex: none;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vertical-align: -0.125em;
+}
+
+.wrap {
+  max-width: 1360px;
+  margin: 0 auto;
+  padding-inline: clamp(1rem, 3vw, 2rem);
+}
+
+/* ---------- Skip link ---------- */
+.skip {
+  position: absolute;
+  left: 1rem; top: -4rem;
+  z-index: 100;
+  padding: 0.5rem 0.875rem;
+  background: var(--ink);
+  color: #fff;
+  border-radius: var(--r-sm);
+  font-weight: 600;
+  text-decoration: none;
+}
+.skip:focus { top: 1rem; color: #fff; }
+
+/* ---------- Demo disclosure bar ---------- */
+.demo-bar {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border-bottom: 2px solid var(--warn);
+}
+.demo-bar[hidden] { display: none; }
+.demo-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.25rem;
+  padding-block: 0.75rem;
+}
+.demo-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font: 800 var(--text-ui)/1.3 var(--font-mono);
+  letter-spacing: 0.05em;
+}
+.demo-title .icon { font-size: 1.25rem; }
+.demo-text { font-size: var(--text-ui); color: var(--warn); flex: 1 1 22rem; }
+.demo-cmd { flex: 1 1 32rem; }
+
+/* ---------- Top bar ---------- */
+.topbar {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.topbar-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+  padding-block: 0.875rem;
+}
+.brand { display: flex; align-items: center; gap: 0.75rem; min-width: 0; }
+.logo { width: 2.25rem; height: 2.25rem; flex: none; }
+.brand-name { font: 700 1.125rem/1.2 var(--font-sans); letter-spacing: -0.01em; }
+.brand-sub { font-size: var(--text-small); color: var(--ink-3); }
+
+.preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  padding: 0.375rem 0.5rem 0.375rem 0.75rem;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--r-md);
+  background: var(--canvas);
+}
+.preview-label {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+}
+.preview-label strong {
+  font: 700 var(--text-caption)/1.25 var(--font-sans);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-2);
+}
+.preview-label span { font-size: var(--text-caption); color: var(--ink-3); }
+
+.seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--surface);
+}
+.seg button {
+  min-height: 2rem;
+  padding: 0 0.75rem;
+  border: 0;
+  border-inline-start: 1px solid var(--border);
+  background: transparent;
+  font: 700 var(--text-small)/1 var(--font-mono);
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.seg button:first-child { border-inline-start: 0; }
+.seg button:hover { background: var(--accent-tint); color: var(--accent); }
+.seg button[aria-pressed="true"] { background: var(--ink); color: #fff; }
+.seg button:focus-visible { outline-offset: -3px; border-radius: 6px; }
+
+.switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2rem;
+  padding: 0 0.625rem 0 0.375rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  font: 600 var(--text-small)/1 var(--font-sans);
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.switch:hover { border-color: var(--accent); color: var(--accent); }
+.switch-track {
+  position: relative;
+  width: 1.875rem; height: 1.125rem;
+  border-radius: 999px;
+  background: var(--slate);
+  border: 1px solid var(--border-strong);
+}
+.switch-track::after {
+  content: "";
+  position: absolute;
+  top: 1px; left: 1px;
+  width: 0.875rem; height: 0.875rem;
+  border-radius: 50%;
+  background: var(--ink-3);
+}
+.switch[aria-pressed="true"] .switch-track { background: var(--warn-bg); border-color: var(--warn); }
+.switch[aria-pressed="true"] .switch-track::after { left: auto; right: 1px; background: var(--warn); }
+.switch code { font-size: var(--text-small); }
+
+/* ---------- Meta strip ---------- */
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.5rem;
+  margin: 0;
+  padding-block: 0.625rem 0.75rem;
+  border-top: 1px solid var(--slate);
+  font-size: var(--text-small);
+}
+.meta div { display: flex; gap: 0.375rem; min-width: 0; }
+.meta dt { color: var(--ink-3); }
+.meta dd { margin: 0; color: var(--ink); font-weight: 500; overflow-wrap: anywhere; }
+.meta dd code { font-size: var(--text-small); }
+
+/* ---------- Main ---------- */
+main { padding-block: 1.5rem 3rem; }
+main:focus { outline: none; }
+main:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.stack > * + * { margin-top: 1rem; }
+[hidden] { display: none !important; }
+
+/* ---------- Verdict banner ---------- */
+.verdict {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 1.25rem 2rem;
+  align-items: center;
+  padding: 1.5rem 1.75rem;
+  border: 1px solid var(--fail-line);
+  border-radius: var(--r-lg);
+  background: var(--fail-bg);
+  scroll-margin-top: 1rem;
+}
+.verdict[data-tone="pass"] { background: var(--pass-bg); border-color: var(--pass-line); }
+.verdict[data-tone="solid"] { background: var(--fail); border-color: #991B1B; color: #fff; }
+
+.v-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  font: 700 var(--text-verdict)/1.15 var(--font-sans);
+  letter-spacing: -0.02em;
+}
+.verdict[data-tone="solid"] .v-title { font-size: 1.75rem; }
+.v-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.25rem 0.75rem 0.25rem 0.625rem;
+  border-radius: var(--r-md);
+  background: var(--fail);
+  color: #fff;
+  font: 800 var(--text-verdict)/1.1 var(--font-mono);
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+.v-badge .icon { font-size: 1.625rem; stroke-width: 2.5; }
+.verdict[data-tone="pass"] .v-badge { background: var(--pass); }
+.verdict[data-tone="solid"] .v-badge { background: #fff; color: var(--fail); }
+.v-num { font-variant-numeric: tabular-nums; }
+
+.v-lead {
+  margin-top: 0.75rem;
+  max-width: 70ch;
+  font-size: var(--text-body);
+  color: var(--ink-2);
+}
+.v-cli {
+  margin-top: 0.625rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.5rem;
+  font-size: var(--text-small);
+  color: var(--ink-3);
+}
+.v-cli code {
+  font-size: var(--text-small);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.verdict[data-tone="solid"] .v-lead,
+.verdict[data-tone="solid"] .v-cli,
+.verdict[data-tone="solid"] .v-cli code { color: #FEE2E2; }
+.verdict[data-tone="solid"] :focus-visible { outline-color: #fff; }
+
+.v-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.75rem;
+}
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.875rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font: 700 var(--text-ui)/1.2 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.pill .icon { font-size: 1.125rem; stroke-width: 2.5; }
+.pill--pass { color: var(--pass); border-color: #86EFAC; }
+.pill--fail { color: var(--fail); border-color: #fff; }
+.pill--neutral { color: var(--ink-2); border-color: var(--border-strong); }
+.pill-label { font: 600 var(--text-caption)/1 var(--font-sans); color: var(--ink-3); }
+.verdict[data-tone="solid"] .pill-label { color: #FEE2E2; }
+
+.exit {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.625rem;
+  padding: 0.5rem 0.875rem;
+  border-radius: var(--r-md);
+  background: var(--ink);
+  color: #fff;
+}
+.exit strong { font: 800 1.25rem/1 var(--font-mono); font-variant-numeric: tabular-nums; }
+.exit span { font-size: var(--text-small); color: #CBD5E1; }
+.verdict[data-tone="solid"] .exit { background: #fff; color: var(--fail); }
+.verdict[data-tone="solid"] .exit span { color: var(--fail); }
+
+.v-jump { color: #fff; font-weight: 600; font-size: var(--text-ui); }
+.v-jump:hover { color: #FEE2E2; }
+
+/* ---------- Delta chips & badges ---------- */
+.delta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font: 700 var(--text-small)/1.4 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+.delta .icon { stroke-width: 2.5; }
+.delta--down { color: var(--fail); background: var(--fail-bg); border-color: var(--fail-line); }
+.delta--up { color: var(--warn); background: var(--warn-bg); border-color: var(--warn-line); }
+.delta--flat { color: var(--ink-2); background: var(--slate-soft); border-color: var(--border); }
+.delta--lg { font-size: 1.125rem; padding: 0.25rem 0.75rem; background: var(--surface); }
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.125rem 0.5rem;
+  border: 1px solid;
+  border-radius: var(--r-sm);
+  font: 800 var(--text-caption)/1.5 var(--font-mono);
+  white-space: nowrap;
+}
+.badge .icon { stroke-width: 2.75; }
+.badge--pass { color: var(--pass); background: var(--pass-bg); border-color: #86EFAC; }
+.badge--warn { color: var(--warn); background: var(--warn-bg); border-color: var(--warn-line); }
+.badge--fail { color: var(--fail); background: var(--fail-bg); border-color: var(--fail-line); }
+.badge--neutral { color: var(--ink-2); background: var(--slate-soft); border-color: var(--border); }
+
+.dbadge {
+  display: inline-flex;
+  justify-content: center;
+  min-width: 2.25rem;
+  padding: 0 0.25rem;
+  border: 1px solid;
+  border-radius: 5px;
+  font: 800 var(--text-small)/1.45 var(--font-mono);
+  white-space: nowrap;
+}
+.dbadge--fail { color: var(--fail); background: var(--surface); border-color: var(--fail); }
+.dbadge--warn { color: var(--warn); background: var(--surface); border-color: var(--warn); }
+
+/* ---------- KPI cards ---------- */
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1rem;
+  padding: 0;
+  margin-block: 1rem 0;
+  list-style: none;
+}
+.kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 1.125rem 1.25rem 1.25rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.kpi-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.kpi h3 { font: 600 var(--text-ui)/1.3 var(--font-sans); color: var(--ink-2); }
+.kpi-value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.625rem;
+}
+.kpi-num {
+  font: 700 var(--text-kpi)/1.1 var(--font-sans);
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.kpi-num--mono { font: 700 1.25rem/1.3 var(--font-mono); letter-spacing: 0; overflow-wrap: anywhere; }
+.kpi-unit { font-size: var(--text-body); font-weight: 500; color: var(--ink-3); }
+.kpi-meta { font-size: var(--text-ui); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.kpi-meta code { font-size: var(--text-ui); color: var(--ink); }
+.kpi-foot { margin-top: auto; padding-top: 0.25rem; font-size: var(--text-small); color: var(--ink-3); }
+.kpi-break {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem 0.75rem;
+  margin: 0.125rem 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+.kpi-break li { display: inline-flex; align-items: center; gap: 0.3rem; }
+
+/* ---------- Panels ---------- */
+.panel {
+  min-width: 0;
+  padding: 1.25rem 1.5rem 1.5rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  scroll-margin-top: 1rem;
+}
+.panel h2 {
+  font: 700 var(--text-h2)/1.3 var(--font-sans);
+  letter-spacing: -0.01em;
+}
+.panel-sub { margin-top: 0.25rem; font-size: var(--text-ui); color: var(--ink-3); max-width: 75ch; }
+.grid-2 {
+  display: grid;
+  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+/* ---------- Bar chart ---------- */
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem 1.25rem;
+  margin: 1rem 0 0.25rem;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-small);
+  color: var(--ink-2);
+}
+.legend li { display: inline-flex; align-items: center; gap: 0.5rem; }
+.sw { display: inline-block; width: 0.875rem; height: 0.875rem; border-radius: 3px; flex: none; }
+.sw--cov { background: var(--teal); }
+.sw--unc { background: var(--slate); border: 1px solid var(--border-strong); }
+.sw--lock { width: 3px; height: 1rem; border-radius: 0; background: var(--ink); }
+
+.bars { margin: 0; padding: 0; list-style: none; }
+.bar-row {
+  display: grid;
+  grid-template-columns: minmax(10rem, 14rem) minmax(0, 1fr) minmax(12.5rem, auto);
+  align-items: center;
+  gap: 0.25rem 1rem;
+  padding-block: 0.625rem;
+}
+.bar-label code {
+  font-size: var(--text-small);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.bar-plot { position: relative; height: 1.75rem; }
+.tick {
+  position: absolute;
+  top: -0.625rem; bottom: -0.625rem;
+  width: 1px;
+  background: var(--slate);
+}
+.tick--zero { background: var(--ink-3); }
+.bar-total {
+  position: absolute;
+  left: 0; top: 0.25rem; bottom: 0.25rem;
+  overflow: hidden;
+  background: var(--slate);
+  border: 1px solid var(--border-strong);
+  border-left: 0;
+  border-radius: 0 4px 4px 0;
+}
+.bar-cov { height: 100%; background: var(--teal); }
+.bar-lock {
+  position: absolute;
+  top: 0; bottom: 0;
+  width: 3px;
+  margin-left: -1.5px;
+  background: var(--ink);
+  border-radius: 1px;
+}
+.bar-value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  font-size: var(--text-ui);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+.bar-value b { color: var(--ink); font-weight: 700; }
+.axis { padding-block: 0.25rem 0; }
+.axis-scale { position: relative; height: 1.25rem; }
+.axis-scale span {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  font-size: var(--text-caption);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.axis-cap { font-size: var(--text-caption); color: var(--ink-3); }
+
+/* ---------- CLI action bar ---------- */
+.acts { margin: 0.75rem 0 0; padding: 0; list-style: none; }
+.act {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.25rem 0.75rem;
+  padding-block: 1rem;
+  border-top: 1px solid var(--slate);
+}
+.act:first-child { border-top: 0; padding-top: 0.25rem; }
+.act-icon {
+  display: grid;
+  place-items: center;
+  width: 2rem; height: 2rem;
+  border-radius: 8px;
+  background: var(--accent-tint);
+  color: var(--accent);
+  font-size: 1.125rem;
+}
+.act--off .act-icon { background: var(--slate-soft); color: var(--ink-3); }
+.act h3 { font: 600 var(--text-h3)/1.35 var(--font-sans); }
+.act p { margin-top: 0.125rem; font-size: var(--text-ui); color: var(--ink-2); }
+.act .cmd { grid-column: 1 / -1; margin-top: 0.5rem; }
+
+.cmd { display: flex; align-items: stretch; gap: 0.5rem; min-width: 0; }
+.cmd-well {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0.5rem 0.75rem;
+  border-radius: 8px;
+  background: var(--ink);
+  color: #E2E8F0;
+  font: 500 var(--text-small)/1.55 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.cmd-well::before { content: "$ "; color: #94A3B8; }
+.cmd--off .cmd-well { opacity: 0.55; }
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  min-height: 2.25rem;
+  padding: 0 0.75rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: 600 var(--text-small)/1.2 var(--font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.btn:hover:not(:disabled) { background: var(--accent-tint); border-color: var(--accent); color: var(--accent); }
+.btn:active:not(:disabled) { transform: translateY(1px); }
+.btn:disabled { cursor: not-allowed; color: var(--ink-3); background: var(--slate-soft); border-color: var(--border); }
+.btn .ic-done { display: none; }
+.btn[data-copied="true"] { color: var(--pass); border-color: var(--pass); background: var(--pass-bg); }
+.btn[data-copied="true"] .ic-copy { display: none; }
+.btn[data-copied="true"] .ic-done { display: inline; }
+.btn[data-copied="fail"] { color: var(--fail); border-color: var(--fail); background: var(--fail-bg); }
+.btn code { font-size: var(--text-small); font-weight: 600; }
+
+/* ---------- Divergence (UNSTABLE) ---------- */
+.panel--alert { border-color: var(--fail-line); }
+.panel-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
+.tbl-wrap { margin-top: 1rem; overflow-x: auto; border: 1px solid var(--border); border-radius: var(--r-md); }
+table.tbl {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-ui);
+  font-variant-numeric: tabular-nums;
+}
+.tbl th {
+  padding: 0.5rem 0.875rem;
+  background: var(--slate);
+  color: var(--ink-2);
+  font: 600 var(--text-small)/1.3 var(--font-sans);
+  text-align: start;
+  white-space: nowrap;
+}
+.tbl td { padding: 0.5rem 0.875rem; border-top: 1px solid var(--slate); vertical-align: baseline; }
+.tbl .num { text-align: end; white-space: nowrap; }
+.tbl code { font-size: var(--text-small); }
+.tbl .src { color: var(--ink-2); }
+.tbl .r-hi { color: var(--fail); font-weight: 700; }
+.hint {
+  display: flex;
+  gap: 0.625rem;
+  margin-top: 1rem;
+  padding: 0.75rem 1rem;
+  border-radius: var(--r-md);
+  background: var(--slate-soft);
+  font-size: var(--text-ui);
+  color: var(--ink-2);
+}
+.hint .icon { font-size: 1.125rem; color: var(--ink-3); margin-top: 0.125rem; }
+
+.blocked-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.875rem 1.125rem;
+  border: 1px solid var(--fail-line);
+  border-radius: var(--r-md);
+  background: var(--fail-bg);
+  color: var(--fail);
+  font-size: var(--text-ui);
+}
+.blocked-note .icon { font-size: 1.25rem; stroke-width: 2.25; margin-top: 0.0625rem; }
+.blocked-note strong { display: block; font-size: var(--text-h3); }
+.blocked-note span { color: var(--ink-2); }
+
+.is-blocked {
+  opacity: 0.45;
+  pointer-events: none;
+  user-select: none;
+  filter: saturate(0.5);
+}
+
+/* ---------- Source drift inspector ---------- */
+.insp-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 0.75rem 1.5rem; }
+.chips { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 1rem 0 0; padding: 0; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 2.25rem;
+  padding: 0 0.875rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font: 600 var(--text-ui)/1.2 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.chip:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-tint); }
+.chip .sym { font-family: var(--font-mono); font-weight: 800; }
+.chip .icon { display: none; stroke-width: 2.75; }
+.chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.chip[aria-pressed="true"] .icon { display: inline; }
+.dcount { margin-top: 0.75rem; font-size: var(--text-small); color: var(--ink-3); }
+
+.insp-body {
+  display: grid;
+  grid-template-columns: minmax(0, 21rem) minmax(0, 1fr);
+  gap: 1rem;
+  margin-top: 0.75rem;
+  align-items: start;
+}
+.dlist { display: flex; flex-direction: column; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+.ditem {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.25rem 0.75rem;
+  width: 100%;
+  padding: 0.75rem 0.875rem;
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  text-align: start;
+  cursor: pointer;
+}
+.ditem:hover { border-color: var(--accent); background: var(--accent-tint); }
+.ditem[aria-current="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.ditem-title { font: 700 var(--text-ui)/1.35 var(--font-sans); }
+.ditem-loc { display: block; font: 600 var(--text-small)/1.4 var(--font-mono); color: var(--ink-2); }
+.ditem-stat { grid-column: 2; font-size: var(--text-small); color: var(--ink); font-variant-numeric: tabular-nums; }
+.ditem-note { grid-column: 2; font-size: var(--text-small); color: var(--ink-3); line-height: 1.45; }
+.ditem-note code { font-size: 0.95em; color: var(--ink-2); }
+.empty {
+  padding: 1.25rem;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--r-md);
+  font-size: var(--text-ui);
+  color: var(--ink-2);
+}
+
+.codebox { min-width: 0; border: 1px solid var(--border); border-radius: var(--r-md); overflow: hidden; background: var(--surface); }
+.codebox-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  padding: 0.625rem 0.75rem 0.625rem 1rem;
+  background: var(--slate);
+  border-bottom: 1px solid var(--border);
+}
+.codebox-file { display: flex; align-items: center; gap: 0.5rem; min-width: 0; font-size: var(--text-ui); }
+.codebox-file code { font-weight: 700; font-size: var(--text-ui); }
+.codebox-file span { color: var(--ink-3); font-size: var(--text-small); white-space: nowrap; }
+.code-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid var(--slate);
+  font-size: var(--text-caption);
+  color: var(--ink-2);
+}
+.code-legend span { display: inline-flex; align-items: center; gap: 0.375rem; }
+.code-scroll { max-height: 36rem; overflow: auto; }
+.code-scroll:focus-visible { outline-offset: -2px; border-radius: 0; }
+
+table.code {
+  width: 100%;
+  border-collapse: collapse;
+  font: 400 var(--text-small)/1.6 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.code th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 0.375rem 0.5rem;
+  background: var(--slate-soft);
+  border-bottom: 1px solid var(--border);
+  color: var(--ink-2);
+  font: 600 var(--text-caption)/1.3 var(--font-sans);
+  text-align: start;
+  white-space: nowrap;
+}
+.code th.n { text-align: end; }
+.code td { padding: 0 0.5rem; white-space: pre; vertical-align: top; }
+.code .c-ln { width: 3.5rem; text-align: end; color: var(--ink-3); background: var(--slate-soft); }
+.code .c-scope { width: 3.75rem; }
+.code .c-n { width: 3.5rem; text-align: end; color: var(--ink-2); }
+.code .c-d { width: 3.25rem; text-align: center; }
+.code .c-src { padding-inline: 0.75rem 1.5rem; color: var(--ink); }
+.code tr:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.code .row--qnx td:not(.c-ln) { background: var(--qnx-tint); }
+.code .row--fail td:not(.c-ln) { background: var(--fail-bg); }
+.code .row--warn td:not(.c-ln) { background: var(--warn-bg); }
+.code .row--host td { color: var(--ink-3); }
+.code .row--muted td:not(.c-ln) { background: transparent; }
+.code .row--muted .dbadge { color: var(--ink-3); border-color: var(--border); }
+.code .row--focus td.c-ln { background: var(--accent); color: #fff; font-weight: 700; }
+.scope {
+  display: inline-block;
+  padding: 0 0.375rem;
+  border-radius: 4px;
+  background: var(--qnx-tag);
+  color: var(--indigo);
+  font: 700 var(--text-caption)/1.5 var(--font-sans);
+  letter-spacing: 0.05em;
+}
+.scope--host { background: transparent; border: 1px dashed var(--border-strong); color: var(--ink-3); }
+.hit-zero { color: var(--fail) !important; font-weight: 800; }
+.hit-up { color: var(--warn) !important; font-weight: 800; }
+.tk-pp { color: var(--indigo); font-weight: 600; }
+.tk-cm { color: var(--ink-3); font-style: italic; }
+.tk-st { color: var(--teal); }
+.tk-kw { font-weight: 700; }
+.tk-api { color: var(--teal); font-weight: 700; }
+.fold td, .gap td { padding: 0; background: var(--slate-soft); }
+.fold-btn {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 2rem;
+  padding: 0 1rem;
+  border: 0;
+  border-block: 1px solid var(--slate);
+  background: transparent;
+  color: var(--accent);
+  font: 600 var(--text-small)/1 var(--font-sans);
+  text-align: start;
+  cursor: pointer;
+}
+.fold-btn:hover { background: var(--accent-tint); }
+.fold-btn .icon { transition: transform 150ms var(--ease-out); }
+.fold-btn[aria-expanded="true"] .icon { transform: rotate(90deg); }
+.gap td { padding: 0.25rem 1rem; font: 400 var(--text-caption)/1.5 var(--font-sans); color: var(--ink-3); }
+.ghost-src { font-style: italic; color: var(--warn) !important; }
+
+.disclose {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.25rem;
+  margin-top: 1rem;
+  padding: 0 0.875rem 0 0.625rem;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  font: 600 var(--text-ui)/1.2 var(--font-sans);
+  cursor: pointer;
+}
+.disclose:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-tint); }
+.disclose .icon { transition: transform 150ms var(--ease-out); }
+.disclose[aria-expanded="true"] .icon { transform: rotate(90deg); }
+.files { margin: 0.75rem 0 0; padding: 0; list-style: none; border: 1px solid var(--border); border-radius: var(--r-md); overflow: hidden; }
+.files li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 0.25rem 1rem;
+  padding: 0.625rem 1rem;
+  border-top: 1px solid var(--slate);
+  font-size: var(--text-ui);
+  font-variant-numeric: tabular-nums;
+}
+.files li:first-child { border-top: 0; }
+.files code { font-size: var(--text-small); font-weight: 600; overflow-wrap: anywhere; }
+.files .f-num { color: var(--ink-2); white-space: nowrap; }
+
+/* ---------- Serial diagnostics (exit 2) ---------- */
+.serial {
+  margin: 1rem 0 0;
+  padding: 0.875rem 0;
+  border-radius: var(--r-md);
+  background: var(--ink);
+  color: #E2E8F0;
+  font: 400 var(--text-small)/1.65 var(--font-mono);
+  overflow-x: auto;
+  counter-reset: ln;
+}
+.serial span { display: block; padding-inline: 1rem; white-space: pre; }
+.serial span::before {
+  counter-increment: ln;
+  content: counter(ln, decimal-leading-zero);
+  display: inline-block;
+  width: 2.25rem;
+  color: #94A3B8;
+}
+.serial .host { margin-top: 0.5rem; padding-top: 0.5rem; border-top: 1px solid #334155; color: #FCA5A5; font-weight: 700; }
+.serial .host::before { content: "host"; counter-increment: none; color: #FCA5A5; }
+
+/* ---------- Footer ---------- */
+.foot {
+  padding-block: 1.25rem 2rem;
+  border-top: 1px solid var(--border);
+  font-size: var(--text-small);
+  color: var(--ink-3);
+}
+.foot p + p { margin-top: 0.25rem; }
+
+/* ---------- Motion (opt-in) ---------- */
+@media (prefers-reduced-motion: no-preference) {
+  .verdict.is-entering { animation: verdict-in 260ms var(--ease-out); }
+  @keyframes verdict-in {
+    from { opacity: 0.35; transform: translateY(6px); }
+    to   { opacity: 1; transform: none; }
+  }
+  .bar-cov, .bar-total, .bar-lock { transition: width 320ms var(--ease-out), left 320ms var(--ease-out); }
+  .btn, .chip, .ditem, .seg button, .switch, .disclose, .fold-btn { transition: background-color 150ms, border-color 150ms, color 150ms; }
+  .is-blocked { transition: opacity 200ms var(--ease-out); }
+}
+
+/* ---------- Forced colors ---------- */
+@media (forced-colors: active) {
+  .chip[aria-pressed="true"], .seg button[aria-pressed="true"], .switch[aria-pressed="true"] { outline: 2px solid CanvasText; outline-offset: 1px; }
+  .bar-cov, .bar-lock, .sw { forced-color-adjust: none; }
+  .v-badge, .badge, .dbadge, .pill { border: 1px solid CanvasText; }
+}
+
+/* ---------- Responsive ---------- */
+@media (max-width: 1100px) {
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grid-2 { grid-template-columns: minmax(0, 1fr); }
+  .insp-body { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 720px) {
+  .verdict { grid-template-columns: minmax(0, 1fr); padding: 1.25rem; }
+  .v-side { align-items: flex-start; }
+  .v-title { font-size: 1.625rem; }
+  .verdict[data-tone="solid"] .v-title { font-size: 1.375rem; }
+  .pill { white-space: normal; }
+  .bar-row { grid-template-columns: minmax(0, 1fr); gap: 0.375rem; }
+  .axis .bar-label, .axis .axis-cap { display: none; }
+  .preview { width: 100%; }
+  .cmd { flex-direction: column; }
+  .cmd .btn { align-self: flex-start; }
+  .files li { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 560px) {
+  .kpis { grid-template-columns: minmax(0, 1fr); }
+  .panel { padding: 1rem 1.125rem 1.25rem; }
+}
+</style>
+</head>
+<body data-state="drift">
+<a class="skip" href="#main">Skip to report</a>
+
+<!-- Authored icon sprite: one 24px grid, 2px round stroke -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M8.6 3h6.8L21 8.6v6.8L15.4 21H8.6L3 15.4V8.6z"/><path d="M12 7.5v5.5M12 16.5v.01"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 24 24"><path d="M10.3 4.2L2.6 17.5A2 2 0 0 0 4.3 20.5h15.4a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0z"/><path d="M12 9.5v4M12 17v.01"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6A1.5 1.5 0 0 0 14 4.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 5.5l6.5 6.5L9 18.5"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4.5" y="10.5" width="15" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14M6.5 13.5L12 19l5.5-5.5"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6.5 10.5L12 5l5.5 5.5"/></symbol>
+  <symbol id="i-flat" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4h-4"/></symbol>
+  <symbol id="i-baseline" viewBox="0 0 24 24"><path d="M4 19.5h16"/><path d="M7 15.5l3.5-4 3 2.5L18 7.5"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 13.5L4.5 9 9 4.5"/><path d="M4.5 9h10a5.5 5.5 0 0 1 0 11H11"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M7 9.5l3 2.5-3 2.5M12.5 15H17"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M13.5 3.5H7A1.5 1.5 0 0 0 5.5 5v14A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V8.5z"/><path d="M13.5 3.5v5h5"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.75v.01"/></symbol>
+  <symbol id="i-box" viewBox="0 0 24 24"><path d="M12 3.5l8 4.5v8l-8 4.5-8-4.5V8z"/><path d="M4 8l8 4.5L20 8M12 12.5v8"/></symbol>
+</svg>
+
+<!-- Permanent demo disclosure (shown when demo_mode=True or URL has ?demo=1) -->
+<div id="demo-bar" class="demo-bar" role="region" aria-labelledby="demo-title" hidden>
+  <div class="wrap demo-inner">
+    <p id="demo-title" class="demo-title">
+      <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-warn"/></svg>
+      DEMO MODE: CACHED QNX 8.0 FIXTURE
+    </p>
+    <p class="demo-text">This report replays recorded harvests from <code>fixtures/</code> through the same planner. No QEMU boot ran.</p>
+    <div class="demo-cmd" id="demo-cmd"></div>
+  </div>
+</div>
+
+<header class="topbar">
+  <div class="wrap topbar-inner">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 36 36" aria-hidden="true" focusable="false">
+        <rect width="36" height="36" rx="9" fill="#0F172A"/>
+        <path d="M8 25.5c0-7.6 4.5-12.5 10-12.5s10 4.9 10 12.5" fill="none" stroke="#F8FAFC" stroke-width="2.75" stroke-linecap="round"/>
+        <path d="M6 28.5h24" fill="none" stroke="#60A5FA" stroke-width="2" stroke-linecap="round" stroke-dasharray="3.5 3"/>
+        <circle cx="18" cy="13" r="2.5" fill="#60A5FA"/>
+      </svg>
+      <div>
+        <p class="brand-name">Cove</p>
+        <p class="brand-sub">Coverage drift report · locked QNX coverage plans</p>
+      </div>
+    </div>
+
+    <div class="preview" role="group" aria-labelledby="preview-label">
+      <p class="preview-label" id="preview-label">
+        <strong>Mockup preview</strong>
+        <span>Not part of the shipped report</span>
+      </p>
+      <div class="seg" role="group" aria-label="Report state">
+        <button type="button" data-state-btn="drift" aria-pressed="true">DRIFT</button>
+        <button type="button" data-state-btn="unstable" aria-pressed="false">UNSTABLE</button>
+        <button type="button" data-state-btn="pass" aria-pressed="false">PASS</button>
+        <button type="button" data-state-btn="error" aria-pressed="false">EXIT 2</button>
+      </div>
+      <button type="button" class="switch" id="demo-toggle" aria-pressed="false">
+        <span class="switch-track" aria-hidden="true"></span>
+        <span>Demo banner <code>?demo=1</code></span>
+      </button>
+    </div>
+  </div>
+  <div class="wrap">
+    <dl class="meta" id="meta" aria-label="Run details"></dl>
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+  <div class="wrap stack">
+    <section id="verdict" class="verdict" aria-labelledby="verdict-title" data-tone="fail"></section>
+    <section id="kpi-section" aria-labelledby="kpi-heading">
+      <h2 id="kpi-heading" class="vh">Key metrics</h2>
+      <ul class="kpis" id="kpis"></ul>
+    </section>
+    <section id="divergence" class="panel panel--alert" aria-labelledby="div-title" hidden></section>
+    <div class="grid-2">
+      <section id="left" class="panel" aria-labelledby="left-title"></section>
+      <section id="actions" class="panel" aria-labelledby="actions-title"></section>
+    </div>
+    <div id="blocked-note" class="blocked-note" hidden></div>
+    <section id="inspector" class="panel" aria-labelledby="insp-title"></section>
+  </div>
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <p>Cove 0.1.0 · Rendered from one <code>PlanResult</code>: the terminal plan and this report share every count, delta and exit code.</p>
+    <p>Gate 3 mockup by Claude Opus 5.5 · Illustrative fixture values for <code>fixtures/hal_qnx.c</code> · Single offline file, no network requests.</p>
+  </div>
+</footer>
+
+<div id="sr-status" class="vh" role="status" aria-live="polite" aria-atomic="true"></div>
+
+<noscript>
+  <p class="wrap">This mockup renders its states with inline JavaScript. The shipped <code>out/report.html</code> is pre-rendered and works without it.</p>
+</noscript>
+
+<script>
+(() => {
+'use strict';
+
+/* =========================================================
+   Fixture data (mirrors src/cove/models.py PlanResult shape)
+   ========================================================= */
+const CMD = {
+  plan: 'cove plan --ifs build/cove-x86_64.ifs --lock fixtures/coverage.lock --html out/report.html',
+  planDebug: 'cove plan --debug-serial --ifs build/cove-x86_64.ifs --lock fixtures/coverage.lock --html out/report.html',
+  apply: 'cove apply --ifs build/cove-x86_64.ifs --lock fixtures/coverage.lock',
+  applyDemo: 'cove apply --demo --lock fixtures/coverage.lock',
+  undo: 'cove undo --lock fixtures/coverage.lock',
+  file: 'cove plan --file fixtures/hal_qnx.c',
+  demo: 'python3 -m cove plan --demo --lock fixtures/coverage.lock --html out/report.html',
+  demoUnstable: 'python3 -m cove plan --demo --demo-unstable --lock fixtures/coverage.lock --html out/report.html',
+};
+
+const CLASSES = {
+  'never-hit-qnx-only':        { sym: '!', chip: 'Never-Hit QNX-Only', title: 'Never-hit QNX-only', tone: 'fail' },
+  'newly-uncovered':           { sym: '-', chip: 'Newly Uncovered', title: 'Newly uncovered', tone: 'fail' },
+  'covered-but-expected-zero': { sym: '+', chip: 'Covered-But-Expected-Zero', title: 'Covered but expected zero', tone: 'warn' },
+  'stale':                     { sym: '~', chip: 'Stale', title: 'Stale', tone: 'warn' },
+};
+const CLASS_ORDER = ['never-hit-qnx-only', 'newly-uncovered', 'covered-but-expected-zero', 'stale'];
+
+/* fixtures/hal_qnx.c as scanned on the host (92 lines) */
+const SRC = [
+  '/* fixtures/hal_qnx.c - Cove seeded HAL fixture (deterministic, seed 0xC0FE) */',
+  '#include <errno.h>',
+  '#include <stdint.h>',
+  '#include <string.h>',
+  '#include "hal_qnx.h"',
+  '#ifdef __QNX__',
+  '#include <sys/neutrino.h>',
+  '#include <sys/slog2.h>',
+  '#else',
+  '#include <fcntl.h>',
+  '#endif',
+  '',
+  'static hal_stats_t g_stats;',
+  '',
+  'static int hal_validate(const hal_ctx_t *ctx)',
+  '{',
+  '    if (ctx == NULL) {',
+  '        return -EINVAL;',
+  '    }',
+  '    return 0;',
+  '}',
+  '',
+  'int hal_init(hal_ctx_t *ctx, unsigned flags)',
+  '{',
+  '    int rc = hal_validate(ctx);',
+  '    if (rc != 0) {',
+  '        return rc;',
+  '    }',
+  '    memset(&g_stats, 0, sizeof g_stats);',
+  '    ctx->flags = flags;',
+  '#ifdef __QNX__',
+  '    ctx->chid = ChannelCreate(_NTO_CHF_DISCONNECT);',
+  '    ctx->handle = ConnectAttach(0, 0, ctx->chid, _NTO_SIDE_CHANNEL, 0);',
+  '    if (flags & HAL_F_INJECT_DETACH) { /* recovery: re-attach lost side channel */',
+  '        ConnectDetach(ctx->handle);',
+  '        ctx->handle = ConnectAttach(0, 0, ctx->chid, _NTO_SIDE_CHANNEL, 0);',
+  '        if (++g_stats.recoveries > HAL_MAX_RECOVERIES) {',
+  '            slogf(_SLOGC_TEST, _SLOG_ERROR, "hal: recovery budget spent");',
+  '            ConnectDetach(ctx->handle);',
+  '            ctx->handle = -1;',
+  '            ctx->state = HAL_STATE_FAULT;',
+  '            return -EIO;',
+  '        }',
+  '    }',
+  '#else',
+  '    ctx->handle = open("/dev/null", O_RDWR);',
+  '#endif',
+  '    if (ctx->handle < 0) {',
+  '        return -errno;',
+  '    }',
+  '    ctx->state = HAL_STATE_READY;',
+  '    return 0;',
+  '}',
+  '',
+  'int hal_send(hal_ctx_t *ctx, const hal_msg_t *msg, hal_msg_t *reply)',
+  '{',
+  '    if (ctx->state != HAL_STATE_READY) {',
+  '        return -EBUSY;',
+  '    }',
+  '    g_stats.sent++;',
+  '    if (msg->len > HAL_MSG_MAX) {',
+  '        return -EMSGSIZE;',
+  '    }',
+  '#ifdef __QNX__',
+  '    long sent = MsgSend(ctx->handle, msg, sizeof *msg, reply, sizeof *reply);',
+  '#else',
+  '    long sent = (memcpy(reply, msg, sizeof *msg), 0L);',
+  '#endif',
+  '    if (sent == -1) {',
+  '        return -errno;',
+  '    }',
+  '    if (ctx->flags & HAL_F_TRACE) {',
+  '        hal_trace_dump(&g_stats);',
+  '    }',
+  '    return 0;',
+  '}',
+  '',
+  'int hal_watchdog_kick(hal_ctx_t *ctx, unsigned budget_ms)',
+  '{',
+  '    unsigned tries = 0;',
+  '#ifdef __QNX__',
+  '    uint64_t timeout = (uint64_t)budget_ms * 1000000ULL;',
+  '    while (tries < HAL_KICK_RETRIES) {',
+  '        TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND, NULL, &timeout, NULL);',
+  '        if (MsgSendPulse(ctx->handle, -1, HAL_PULSE_KICK, 0) == 0) {',
+  '            break;',
+  '        }',
+  '        tries++;',
+  '    }',
+  '#endif',
+  '    return (int)tries;',
+  '}',
+];
+
+const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+/* Lines inside an active #ifdef __QNX__ branch (preprocessor scanner output) */
+const QNX_LINES = new Set([7, 8, ...range(32, 44), 65, ...range(82, 89)]);
+/* Lines inside #else branches: not compiled into the QNX image */
+const HOST_LINES = new Set([10, 46, 67]);
+const FOLD_TO = 22;
+
+/* coverage.lock expected hits (executable lines only) */
+const LOCK = {
+  17: 1, 18: 0, 20: 1, 25: 1, 26: 1, 27: 0, 29: 1, 30: 1,
+  32: 1, 33: 1, 34: 1, 35: 1, 36: 1, 37: 1, 38: 0, 39: 0, 40: 0, 41: 0, 42: 0,
+  48: 1, 49: 0, 51: 1, 52: 1,
+  57: 3, 58: 0, 60: 3, 61: 3, 62: 1, 65: 2, 69: 2, 70: 0, 72: 2, 73: 0, 75: 2,
+  80: 1, 82: 1, 83: 2, 84: 2, 85: 2, 86: 1, 88: 1, 91: 1,
+};
+/* Observed hits, Run 1 == Run 2 (DRIFT state) */
+const OBS = Object.assign({}, LOCK, { 35: 0, 36: 0, 37: 0, 62: 0, 65: 3, 69: 3, 72: 3, 73: 3, 75: 3 });
+/* UNSTABLE state: Run 1 took one more watchdog retry than Run 2 */
+const RUN1 = Object.assign({}, OBS, { 83: 3, 84: 3, 85: 3, 88: 2 });
+const RUN2 = OBS;
+
+const DRIFTS = [
+  { id: 'd1', cls: 'never-hit-qnx-only', from: 35, to: 42, loc: 'fixtures/hal_qnx.c:35\u201342',
+    stat: '8 lines \u00b7 lock 1 on 35\u201337 \u2192 run 0',
+    note: ['Inside ', ['#ifdef __QNX__'], '. Linux gcov compiles this block out, so only the QNX harvest can show it.'] },
+  { id: 'd2', cls: 'newly-uncovered', from: 62, to: 62, loc: 'fixtures/hal_qnx.c:62',
+    stat: 'lock 1 \u2192 run 0',
+    note: [['return -EMSGSIZE;'], ' ran in the baseline. No step in the fixed test sequence reaches it now.'] },
+  { id: 'd3', cls: 'covered-but-expected-zero', from: 73, to: 73, loc: 'fixtures/hal_qnx.c:73',
+    stat: 'lock 0 \u2192 run 3',
+    note: [['hal_trace_dump(&g_stats);'], ' is locked as never run, but both harvests ran it 3 times.'] },
+  { id: 'd4', cls: 'stale', from: 97, to: 97, loc: 'fixtures/hal_qnx.c:97',
+    stat: 'lock 1 \u2192 not in source',
+    note: ['The lock entry points past the end of the file (92 lines). ', ['cove apply'], ' drops it.'] },
+];
+const LINE_DRIFT = {};
+DRIFTS.forEach(d => range(d.from, d.to).forEach(n => { LINE_DRIFT[n] = d; }));
+
+const DIVERGENCES = [
+  { line: 83, r1: 3, r2: 2, src: 'while (tries < HAL_KICK_RETRIES) {' },
+  { line: 84, r1: 3, r2: 2, src: 'TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_SEND, NULL, &timeout, NULL);' },
+  { line: 85, r1: 3, r2: 2, src: 'if (MsgSendPulse(ctx->handle, -1, HAL_PULSE_KICK, 0) == 0) {' },
+  { line: 88, r1: 2, r2: 1, src: 'tries++;' },
+];
+
+const FILES = {
+  drift: [
+    { path: 'fixtures/hal_qnx.c', cov: 28, total: 42, lock: 31 },
+    { path: 'qnx_agent/coverage_resmgr.c', cov: 38, total: 41, lock: 38 },
+    { path: 'fixtures/ipc_watchdog.c', cov: 24, total: 30, lock: 24 },
+  ],
+  pass: [
+    { path: 'fixtures/hal_qnx.c', cov: 36, total: 42, lock: 36 },
+    { path: 'qnx_agent/coverage_resmgr.c', cov: 38, total: 41, lock: 38 },
+    { path: 'fixtures/ipc_watchdog.c', cov: 24, total: 30, lock: 24 },
+  ],
+};
+FILES.unstable = FILES.drift;
+const AXIS_MAX = 50;
+
+const SERIAL = [
+  'MinBoot: IFS image at 0x00400000, 6012 KiB',
+  'Startup: QNX 8.0.0 x86_64, 1 CPU, 256 MiB RAM',
+  'procnto-smp-instr: microkernel running',
+  'Starting devc-ser8250 -e -b115200 0x3f8,4',
+  '/dev/ser1 ready',
+  'Starting slogger2 and pipe',
+  'cove-agent: attaching /dev/coverage',
+  'cove-agent: chid 2, ring 64 KiB, MODE=gcov',
+  'hal_qnx: fixture_main seed=0xC0FE',
+  'hal_qnx: hal_init flags=0x0002',
+  'hal_qnx: hal_send 1/3 ok',
+  'hal_qnx: hal_send 2/3 ok',
+  'hal_qnx: hal_send 3/3 ok',
+  'hal_qnx: hal_watchdog_kick budget_ms=50',
+  'hal_qnx: MsgSendPulse blocked, waiting for watchdog reply',
+];
+
+/* =========================================================
+   Per-state copy (one PlanResult per state)
+   ========================================================= */
+const VERDICT = {
+  drift: {
+    tone: 'fail', icon: 'alert', badge: '[DRIFT]',
+    title: 'QNX-only coverage 84.0%',
+    delta: { dir: 'down', text: '\u22126.0 pp vs lock' },
+    lead: '4 drift items in fixtures/hal_qnx.c, including 8 QNX-only lines that never ran inside QEMU. The merge stays blocked until you fix the code or accept a new baseline.',
+    cli: 'QNX-only coverage: 84.0% (-6.0 pp vs lock) | 4 drift items',
+    pill: { tone: 'pass', icon: 'check', text: 'Run 1: 142 hits == Run 2: 142 hits' },
+    exit: { code: 1, note: 'merge blocked' },
+  },
+  unstable: {
+    tone: 'solid', icon: 'x', badge: '[UNSTABLE]',
+    title: 'Exit 1 \u2014 Dual-harvest mismatch detected; drift diff blocked',
+    lead: 'Run 1 and Run 2 disagree on 4 lines in fixtures/hal_qnx.c. Cove withholds every coverage figure until both harvests match exactly.',
+    cli: 'UNSTABLE | 4 divergent lines | drift diff blocked',
+    pill: { tone: 'fail', icon: 'x', text: 'Run 1: 146 hits != Run 2: 142 hits' },
+    exit: { code: 1, note: 'merge blocked' },
+    jump: true,
+  },
+  pass: {
+    tone: 'pass', icon: 'check', badge: '[PASS]',
+    title: '0 drift lines vs coverage.lock',
+    lead: 'Every QNX-only line ran inside QEMU: 50/50 (100.0%, \u00b10.0 pp vs lock). Both harvests match. Safe to merge.',
+    cli: 'QNX-only coverage: 100.0% (+0.0 pp vs lock) | 0 drift items',
+    pill: { tone: 'pass', icon: 'check', text: 'Run 1: 151 hits == Run 2: 151 hits' },
+    exit: { code: 0, note: 'merge allowed' },
+  },
+  error: {
+    tone: 'fail', icon: 'x', badge: '[FAIL]',
+    title: 'QEMU boot timed out after 15 s',
+    lead: 'No coverage frame arrived on /dev/ser1, so Cove harvested nothing and compared nothing. coverage.lock is unchanged.',
+    cli: 'ERR_QEMU_TIMEOUT | no @@COVE_START@@ frame within 15 s',
+    pill: { tone: 'neutral', icon: 'terminal', text: 'Run 1: no frame \u00b7 Run 2: not started' },
+    exit: { code: 2, note: 'tool error' },
+  },
+};
+
+const B = {
+  drift: { tone: 'fail', icon: 'alert', text: '[DRIFT]' },
+  unstable: { tone: 'fail', icon: 'x', text: '[UNSTABLE]' },
+  pass: { tone: 'pass', icon: 'check', text: '[PASS]' },
+  lock: { tone: 'neutral', icon: 'lock', text: 'BASELINE' },
+};
+const LOCK_CARD = (foot) => ({
+  title: 'Lockfile Baseline', value: 'coverage.lock', mono: true,
+  meta: ['SHA-256: ', ['9f3a\u2026c21e']], foot: [foot], badge: B.lock,
+});
+const KPIS = {
+  drift: [
+    { title: 'QNX-Only Hit', value: '42/50', unit: 'lines', delta: { dir: 'down', text: '\u22123 vs lock' },
+      meta: ['84.0% \u00b7 lock 45/50 (90.0%)'], foot: ['Executable lines inside ', ['#ifdef __QNX__']], badge: B.drift },
+    { title: 'Drift Items', value: '4', unit: 'total', meta: ['1 never-hit QNX-only'], breakdown: true,
+      foot: ['11 lines in 1 file'], badge: B.drift },
+    { title: 'Dual-Harvest Status', value: 'MATCHED', meta: ['142 == 142 hits'],
+      foot: ['2 QEMU boots \u00b7 seed 0xC0FE \u00b7 ', ['/dev/ser1']], badge: B.pass },
+    LOCK_CARD('Fixture hash matches \u00b7 schema v1'),
+  ],
+  unstable: [
+    { title: 'QNX-Only Hit', value: 'Withheld', meta: ['Not computed: harvests disagree'],
+      foot: ['Returns once Run 1 == Run 2'], badge: B.unstable },
+    { title: 'Drift Items', value: 'Blocked', meta: ['Classified only when both runs match'],
+      foot: ['0 items reported'], badge: B.unstable },
+    { title: 'Dual-Harvest Status', value: 'MISMATCH', meta: ['146 != 142 hits'],
+      foot: ['4 divergent lines in 1 file'], badge: B.unstable },
+    LOCK_CARD('Not modified'),
+  ],
+  pass: [
+    { title: 'QNX-Only Hit', value: '50/50', unit: 'lines', delta: { dir: 'flat', text: '\u00b10 vs lock' },
+      meta: ['100.0% \u00b7 lock 50/50 (100.0%)'], foot: ['Executable lines inside ', ['#ifdef __QNX__']], badge: B.pass },
+    { title: 'Drift Items', value: '0', unit: 'total', meta: ['No drift in 3 files'],
+      foot: ['All 4 drift classes checked'], badge: B.pass },
+    { title: 'Dual-Harvest Status', value: 'MATCHED', meta: ['151 == 151 hits'],
+      foot: ['2 QEMU boots \u00b7 seed 0xC0FE \u00b7 ', ['/dev/ser1']], badge: B.pass },
+    LOCK_CARD('Fixture hash matches \u00b7 schema v1'),
+  ],
+  error: null,
+};
+const TITLES = { drift: '[DRIFT]', unstable: '[UNSTABLE]', pass: '[PASS]', error: '[FAIL] exit 2' };
+
+/* =========================================================
+   DOM helpers (textContent only: no HTML string injection)
+   ========================================================= */
+const SVGNS = 'http://www.w3.org/2000/svg';
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+function append(el, kids) {
+  for (const kid of kids.flat(Infinity)) {
+    if (kid === null || kid === undefined || kid === false || kid === '') continue;
+    el.append(kid instanceof Node ? kid : String(kid));
+  }
+}
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  if (props) {
+    for (const [k, v] of Object.entries(props)) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k === 'class') el.className = v;
+      else el.setAttribute(k, v === true ? '' : String(v));
+    }
+  }
+  append(el, kids);
+  return el;
+}
+function icon(name, cls) {
+  const svg = document.createElementNS(SVGNS, 'svg');
+  svg.setAttribute('class', 'icon' + (cls ? ' ' + cls : ''));
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  const use = document.createElementNS(SVGNS, 'use');
+  use.setAttribute('href', '#i-' + name);
+  svg.append(use);
+  return svg;
+}
+/* rich(['text ', ['code'], ' text']) -> nodes; inner arrays render as <code> */
+const rich = parts => (Array.isArray(parts) ? parts : [parts]).map(p => (Array.isArray(p) ? h('code', null, p[0]) : p));
+const hits = n => `${n} ${n === 1 ? 'hit' : 'hits'}`;
+const pct = n => `${(n / AXIS_MAX) * 100}%`;
+
+function statusBadge(b) {
+  return h('span', { class: `badge badge--${b.tone}` }, b.icon ? icon(b.icon) : null, b.text);
+}
+function deltaChip(d, large) {
+  const ic = d.dir === 'down' ? 'down' : d.dir === 'up' ? 'up' : 'flat';
+  return h('span', { class: `delta delta--${d.dir}${large ? ' delta--lg' : ''}` }, icon(ic), d.text);
+}
+function dbadge(cls) {
+  const c = CLASSES[cls];
+  return h('span', { class: `dbadge dbadge--${c.tone}`, 'aria-hidden': 'true' }, `[${c.sym}]`);
+}
+function setBlocked(el, on) {
+  el.classList.toggle('is-blocked', on);
+  if (on) el.setAttribute('inert', ''); else el.removeAttribute('inert');
+}
+
+/* ---------- Live announcements ---------- */
+const sr = $('#sr-status');
+let srTimer;
+function announce(msg) {
+  clearTimeout(srTimer);
+  sr.textContent = '';
+  srTimer = setTimeout(() => { sr.textContent = msg; }, 60);
+}
+
+/* ---------- Copy to clipboard with visible + spoken feedback ---------- */
+async function copyText(text, btn, labelEl, idle, well) {
+  let ok = false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    }
+  } catch (_) { ok = false; }
+  if (!ok) {
+    const ta = h('textarea', { readonly: true, tabindex: '-1', 'aria-hidden': 'true',
+      style: 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none' });
+    ta.value = text;
+    document.body.append(ta);
+    ta.select();
+    try { ok = document.execCommand('copy'); } catch (_) { ok = false; }
+    ta.remove();
+    btn.focus({ preventScroll: true });
+  }
+  clearTimeout(btn._copyTimer);
+  if (ok) {
+    btn.dataset.copied = 'true';
+    labelEl.textContent = 'Copied';
+    announce(`Copied to clipboard: ${text}`);
+  } else {
+    btn.dataset.copied = 'fail';
+    labelEl.textContent = 'Press Ctrl+C';
+    if (well) {
+      const r = document.createRange();
+      r.selectNodeContents(well);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(r);
+    }
+    announce('The browser blocked clipboard access. The command is selected: press Ctrl+C or Command+C.');
+  }
+  btn._copyTimer = setTimeout(() => { delete btn.dataset.copied; labelEl.textContent = idle; }, 2200);
+}
+function copyButton(text, opts = {}) {
+  const idle = 'Copy';
+  const labelEl = h('span', null, idle);
+  const btn = h('button', { type: 'button', class: 'btn', 'aria-label': opts.aria || null, disabled: opts.disabled || null },
+    icon('copy', 'ic-copy'), icon('check', 'ic-done'), labelEl, opts.extra || null);
+  btn.addEventListener('click', () => copyText(text, btn, labelEl, idle, opts.well || null));
+  return btn;
+}
+function cmdBlock(text, aria, disabled) {
+  const well = h('code', { class: 'cmd-well' }, text);
+  return h('div', { class: 'cmd' + (disabled ? ' cmd--off' : '') }, well, copyButton(text, { aria, disabled, well }));
+}
+function disclosure(labels, panel) {
+  panel.hidden = true;
+  const text = h('span', null, labels.closed);
+  const btn = h('button', { type: 'button', class: 'disclose', 'aria-expanded': 'false', 'aria-controls': panel.id },
+    icon('chevron'), text);
+  btn.addEventListener('click', () => {
+    const open = btn.getAttribute('aria-expanded') !== 'true';
+    btn.setAttribute('aria-expanded', String(open));
+    panel.hidden = !open;
+    text.textContent = open ? labels.open : labels.closed;
+  });
+  return [btn, panel];
+}
+function filesList(files, id) {
+  return h('ul', { class: 'files', id },
+    ...files.map(f => h('li', null,
+      h('code', null, f.path),
+      h('span', { class: 'f-num' }, `${f.cov} / ${f.total} lines \u00b7 lock ${f.lock}`),
+      statusBadge({ tone: 'pass', icon: 'check', text: '[PASS] matches lock' }))));
+}
+
+/* =========================================================
+   Renderers
+   ========================================================= */
+let state = 'drift';
+let demo = false;
+let filter = 'all';
+
+function renderDemo() {
+  $('#demo-bar').hidden = !demo;
+  $('#demo-toggle').setAttribute('aria-pressed', String(demo));
+  const cmd = state === 'unstable' ? CMD.demoUnstable : CMD.demo;
+  $('#demo-cmd').replaceChildren(cmdBlock(cmd, 'Copy demo reproduce command'));
+}
+
+function renderMeta() {
+  const items = [
+    ['Target', demo ? 'QNX 8.0 x86_64 \u00b7 cached fixture, no boot' : 'QNX 8.0 x86_64 under QEMU'],
+    ['IFS', [['build/cove-x86_64.ifs']]],
+    ['Lockfile', [['fixtures/coverage.lock']]],
+    ['Transport', demo ? [['fixtures/harvest_run{1,2}.json'], ' replay'] : [['/dev/ser1'], ' \u00b7 gcov backend']],
+    ['Harvests', state === 'error' ? '0 of 2 completed' : '2 \u00d7 fixed test sequence \u00b7 seed 0xC0FE'],
+    ['Generated', h('time', { datetime: '2026-12-04T11:36:00+08:00' }, '2026-12-04 11:36 +08:00')],
+  ];
+  $('#meta').replaceChildren(...items.map(([k, v]) =>
+    h('div', null, h('dt', null, k), h('dd', null, ...rich(v)))));
+}
+
+function renderVerdict(animate) {
+  const v = VERDICT[state];
+  const el = $('#verdict');
+  el.dataset.tone = v.tone;
+  const main = h('div', null,
+    h('h1', { id: 'verdict-title', class: 'v-title' },
+      h('span', { class: 'v-badge' }, icon(v.icon), v.badge),
+      h('span', { class: 'v-num' }, v.title),
+      v.delta ? deltaChip(v.delta, true) : null),
+    h('p', { class: 'v-lead' }, v.lead),
+    h('p', { class: 'v-cli' }, h('span', null, 'CLI summary'), h('code', null, `${v.cli} | Exit ${v.exit.code}`)));
+  const side = h('div', { class: 'v-side' },
+    h('div', { style: 'display:flex;flex-direction:column;align-items:inherit;gap:0.375rem' },
+      h('span', { class: 'pill-label' }, 'Dual-harvest check'),
+      h('span', { class: `pill pill--${v.pill.tone}` }, icon(v.pill.icon), v.pill.text)),
+    h('p', { class: 'exit' }, h('strong', null, `Exit ${v.exit.code}`), h('span', null, v.exit.note)),
+    v.jump ? h('a', { class: 'v-jump', href: '#divergence' }, 'Jump to divergent lines') : null);
+  el.replaceChildren(main, side);
+  if (animate) {
+    el.classList.remove('is-entering');
+    void el.offsetWidth;
+    el.classList.add('is-entering');
+  }
+}
+
+function breakdown() {
+  return h('ul', { class: 'kpi-break', 'aria-label': 'Drift items by class' },
+    ...CLASS_ORDER.map(c => h('li', null,
+      dbadge(c),
+      h('span', null, String(DRIFTS.filter(d => d.cls === c).length)),
+      h('span', { class: 'vh' }, CLASSES[c].title))));
+}
+
+function renderKpis() {
+  const list = KPIS[state];
+  $('#kpi-section').hidden = !list;
+  if (!list) { $('#kpis').replaceChildren(); return; }
+  $('#kpis').replaceChildren(...list.map(k => h('li', { class: 'kpi' },
+    h('div', { class: 'kpi-head' }, h('h3', null, k.title), statusBadge(k.badge)),
+    h('p', { class: 'kpi-value' },
+      h('span', { class: 'kpi-num' + (k.mono ? ' kpi-num--mono' : '') }, k.value),
+      k.unit ? h('span', { class: 'kpi-unit' }, k.unit) : null,
+      k.delta ? deltaChip(k.delta) : null),
+    k.meta ? h('p', { class: 'kpi-meta' }, ...rich(k.meta)) : null,
+    k.breakdown ? breakdown() : null,
+    k.foot ? h('p', { class: 'kpi-foot' }, ...rich(k.foot)) : null)));
+}
+
+function renderDivergence() {
+  const sec = $('#divergence');
+  sec.hidden = state !== 'unstable';
+  if (sec.hidden) { sec.replaceChildren(); return; }
+  const rows = DIVERGENCES.map(d => h('tr', null,
+    h('td', null, h('code', null, `fixtures/hal_qnx.c:${d.line}`)),
+    h('td', { class: 'src' }, h('code', null, d.src)),
+    h('td', { class: 'num' }, `Run 1: ${hits(d.r1)}`),
+    h('td', { class: 'num' }, `Run 2: ${hits(d.r2)}`),
+    h('td', { class: 'num r-hi' }, `${d.r1 > d.r2 ? '+' : '\u2212'}${Math.abs(d.r1 - d.r2)}`)));
+  sec.replaceChildren(
+    h('div', { class: 'panel-title-row' },
+      statusBadge(B.unstable),
+      h('h2', { id: 'div-title' }, '4 lines disagree between Run 1 and Run 2')),
+    h('p', { class: 'panel-sub' }, 'Cove compares both harvests line by line before it classifies any drift. One mismatch means the fixture is not deterministic under the fixed test sequence, so no coverage figure in this report can be trusted.'),
+    h('div', { class: 'tbl-wrap', role: 'region', tabindex: '0', 'aria-label': 'Divergent lines table' },
+      h('table', { class: 'tbl' },
+        h('caption', { class: 'vh' }, 'Divergent lines: Run 1 hits versus Run 2 hits'),
+        h('thead', null, h('tr', null,
+          h('th', { scope: 'col' }, 'Location'),
+          h('th', { scope: 'col' }, 'Source'),
+          h('th', { scope: 'col', class: 'num' }, 'Run 1'),
+          h('th', { scope: 'col', class: 'num' }, 'Run 2'),
+          h('th', { scope: 'col', class: 'num' }, 'Run 1 \u2212 Run 2'))),
+        h('tbody', null, ...rows))),
+    h('p', { class: 'hint' }, icon('info'),
+      h('span', null, 'All four lines sit in ', h('code', null, 'hal_watchdog_kick()'),
+        ', a retry loop bounded by ', h('code', null, 'TimerTimeout()'),
+        '. Likely cause: the retry count depends on QEMU timing. Make the loop count deterministic, then re-run.')));
+}
+
+function renderLeft() {
+  const sec = $('#left');
+  setBlocked(sec, state === 'unstable');
+  if (state === 'error') {
+    sec.replaceChildren(
+      h('h2', { id: 'left-title' }, 'Last 15 serial lines from /dev/ser1'),
+      h('p', { class: 'panel-sub' }, 'Raw guest output, unedited. Cove stopped QEMU at the 15 s hard timeout before any ',
+        h('code', null, '@@COVE_START@@'), ' frame arrived.'),
+      h('pre', { class: 'serial', tabindex: '0', 'aria-label': 'Last 15 serial lines' },
+        ...SERIAL.map(line => h('span', null, line)),
+        h('span', { class: 'host' }, '  cove: no frame after 15.0 s; killed qemu-system-x86_64 (ERR_QEMU_TIMEOUT, exit 2)')));
+    return;
+  }
+  const files = FILES[state];
+  const ticks = [0, 10, 20, 30, 40, 50];
+  const insight = {
+    drift: 'fixtures/hal_qnx.c lost 3 covered lines; 2 files match the lock',
+    pass: 'All 3 files match coverage.lock line for line',
+    unstable: 'Line coverage per file (Run 1, unverified)',
+  }[state];
+  const rows = files.map(f => {
+    const d = f.cov - f.lock;
+    const delta = d < 0 ? { dir: 'down', text: `\u2212${-d} vs lock` }
+      : d > 0 ? { dir: 'up', text: `+${d} vs lock` } : { dir: 'flat', text: '\u00b10 vs lock' };
+    return h('li', { class: 'bar-row' },
+      h('div', { class: 'bar-label' }, h('code', null, f.path)),
+      h('div', { class: 'bar-plot', 'aria-hidden': 'true' },
+        ...ticks.map(t => h('span', { class: 'tick' + (t === 0 ? ' tick--zero' : ''), style: `left:${pct(t)}${t === 0 ? ';z-index:1' : ''}` })),
+        h('div', { class: 'bar-total', style: `width:${pct(f.total)}` },
+          h('div', { class: 'bar-cov', style: `width:${(f.cov / f.total) * 100}%` })),
+        h('span', { class: 'bar-lock', style: `left:${pct(f.lock)}` })),
+      h('div', { class: 'bar-value' },
+        h('span', null, h('b', null, String(f.cov)), ` / ${f.total} lines`),
+        h('span', null, `${((f.cov / f.total) * 100).toFixed(1)}%`),
+        h('span', { class: 'vh' }, `, lock baseline ${f.lock} lines,`),
+        deltaChip(delta)));
+  });
+  sec.replaceChildren(
+    h('h2', { id: 'left-title' }, insight),
+    h('p', { class: 'panel-sub' }, 'Covered vs. total executable lines per file on one shared scale that starts at zero. The navy tick marks the coverage.lock baseline.'),
+    h('ul', { class: 'legend', 'aria-hidden': 'true' },
+      h('li', null, h('span', { class: 'sw sw--cov' }), 'Covered'),
+      h('li', null, h('span', { class: 'sw sw--unc' }), 'Not covered'),
+      h('li', null, h('span', { class: 'sw sw--lock' }), 'coverage.lock baseline')),
+    h('ul', { class: 'bars', 'aria-label': 'Covered lines per file' }, ...rows),
+    h('div', { class: 'bar-row axis', 'aria-hidden': 'true' },
+      h('span', { class: 'bar-label' }),
+      h('div', { class: 'axis-scale' }, ...ticks.map(t => h('span', { style: `left:${pct(t)}` }, String(t)))),
+      h('span', { class: 'axis-cap' }, 'executable lines')));
+}
+
+function renderActions() {
+  const repro = demo
+    ? (state === 'unstable' ? CMD.demoUnstable : CMD.demo)
+    : (state === 'unstable' ? CMD.planDebug : CMD.plan);
+  let items;
+  if (state === 'error') {
+    items = [
+      { icon: 'terminal', title: 'Retry with serial debug', cmd: CMD.planDebug, aria: 'Copy retry command',
+        desc: ['Streams every ', ['/dev/ser1'], ' line live and keeps the last 15 if the boot fails again.'] },
+      { icon: 'box', title: 'Run the cached fixture instead', cmd: CMD.demo, aria: 'Copy demo command',
+        desc: ['Works offline from ', ['fixtures/'], ' and labels the report DEMO. Live mode never falls back to it on its own.'] },
+    ];
+  } else {
+    items = [
+      state === 'unstable'
+        ? { icon: 'terminal', title: 'Re-run with raw serial capture', cmd: repro, aria: 'Copy re-run command',
+            desc: ['Keeps the ', ['/dev/ser1'], ' frames from both harvests so you can diff them.'] }
+        : { icon: 'refresh', title: 'Reproduce this report', cmd: repro, aria: 'Copy reproduce command',
+            desc: demo ? ['Replays the cached fixture through the same planner. No QEMU boot.']
+                       : ['Boots the IFS in QEMU twice and rewrites ', ['out/report.html'], '.'] },
+      { icon: 'baseline', title: 'Accept as new baseline', cmd: demo ? CMD.applyDemo : CMD.apply,
+        aria: 'Copy apply command', disabled: state !== 'drift',
+        desc: state === 'drift'
+          ? ['Run after you fix the code or confirm the drift is intended. Saves ', ['coverage.lock.bak'], ', then rewrites ', ['coverage.lock'], '.']
+          : state === 'unstable'
+            ? ['Unavailable: an unstable harvest cannot become a baseline. Make Run 1 and Run 2 match first.']
+            : ['Nothing to accept: observed coverage already matches ', ['coverage.lock'], '.'] },
+      { icon: 'undo', title: 'Undo the last apply', cmd: CMD.undo, aria: 'Copy undo command',
+        desc: ['Restores ', ['coverage.lock'], ' from ', ['coverage.lock.bak'], '. No confirmation prompt.'] },
+    ];
+  }
+  $('#actions').replaceChildren(
+    h('h2', { id: 'actions-title' }, 'Next commands'),
+    h('p', { class: 'panel-sub' }, 'Paste into a terminal at the repository root.'),
+    h('ul', { class: 'acts' }, ...items.map(a => h('li', { class: 'act' + (a.disabled ? ' act--off' : '') },
+      h('span', { class: 'act-icon', 'aria-hidden': 'true' }, icon(a.icon)),
+      h('div', null, h('h3', null, a.title), h('p', null, ...rich(a.desc))),
+      cmdBlock(a.cmd, a.aria, a.disabled)))));
+}
+
+function renderBlockedNote() {
+  const n = $('#blocked-note');
+  n.hidden = state !== 'unstable';
+  if (n.hidden) { n.replaceChildren(); return; }
+  n.replaceChildren(icon('lock'),
+    h('p', null,
+      h('strong', null, 'Drift diff locked'),
+      h('span', null, 'Cove classifies drift only when Run 1 and Run 2 match exactly. The chart above and the inspector below stay dimmed and inactive until the 4 divergent lines agree.')));
+}
+
+/* ---------- Source drift inspector ---------- */
+const KW = new Set(['int', 'unsigned', 'long', 'static', 'const', 'return', 'if', 'else', 'while', 'sizeof', 'break', 'void', 'uint64_t', 'NULL']);
+const API = new Set(['ChannelCreate', 'ConnectAttach', 'ConnectDetach', 'MsgSend', 'MsgSendPulse', 'TimerTimeout', 'slogf']);
+function highlight(src) {
+  const frag = document.createDocumentFragment();
+  if (/^\s*#/.test(src)) { frag.append(h('span', { class: 'tk-pp' }, src)); return frag; }
+  const re = /(\/\*.*?\*\/)|("(?:[^"\\]|\\.)*")|([A-Za-z_]\w*)/g;
+  let last = 0;
+  let m;
+  while ((m = re.exec(src))) {
+    if (m.index > last) frag.append(src.slice(last, m.index));
+    if (m[1]) frag.append(h('span', { class: 'tk-cm' }, m[1]));
+    else if (m[2]) frag.append(h('span', { class: 'tk-st' }, m[2]));
+    else if (KW.has(m[3])) frag.append(h('span', { class: 'tk-kw' }, m[3]));
+    else if (API.has(m[3])) frag.append(h('span', { class: 'tk-api' }, m[3]));
+    else frag.append(m[3]);
+    last = re.lastIndex;
+  }
+  if (last < src.length) frag.append(src.slice(last));
+  return frag;
+}
+
+function codeRow(n, text, unstable) {
+  const scope = QNX_LINES.has(n) ? 'qnx' : HOST_LINES.has(n) ? 'host' : '';
+  const exec = Object.prototype.hasOwnProperty.call(LOCK, n);
+  const drift = unstable ? null : LINE_DRIFT[n];
+  const diverge = unstable && exec && RUN1[n] !== RUN2[n];
+  let lockTxt = '';
+  let runTxt = '';
+  let runCls = '';
+  if (scope === 'host') { lockTxt = 'n/a'; runTxt = 'n/a'; }
+  else if (exec) {
+    lockTxt = String(LOCK[n]);
+    if (diverge) { runTxt = `${RUN1[n]}\u2260${RUN2[n]}`; runCls = ' hit-zero'; }
+    else if (unstable) runTxt = String(RUN1[n]);
+    else {
+      runTxt = String(OBS[n]);
+      if (drift) runCls = OBS[n] === 0 ? ' hit-zero' : ' hit-up';
+    }
+  }
+  let cls = 'row';
+  if (drift) cls += ' row--' + CLASSES[drift.cls].tone;
+  else if (diverge) cls += ' row--fail';
+  else if (scope === 'qnx') cls += ' row--qnx';
+  else if (scope === 'host') cls += ' row--host';
+  return h('tr', { id: 'L' + n, class: cls, tabindex: '-1', 'data-cls': drift ? drift.cls : null },
+    h('td', { class: 'c-ln' }, String(n)),
+    h('td', { class: 'c-scope' },
+      scope === 'qnx' ? h('span', { class: 'scope' }, 'QNX')
+        : scope === 'host' ? h('span', { class: 'scope scope--host' }, 'host') : null),
+    h('td', { class: 'c-n' }, lockTxt),
+    h('td', { class: 'c-n' + runCls }, runTxt),
+    h('td', { class: 'c-d' },
+      drift ? [dbadge(drift.cls), h('span', { class: 'vh' }, CLASSES[drift.cls].title)]
+        : diverge ? [h('span', { class: 'dbadge dbadge--fail', 'aria-hidden': 'true' }, '[\u2260]'), h('span', { class: 'vh' }, 'Runs disagree')]
+          : null),
+    h('td', { class: 'c-src' }, highlight(text)));
+}
+
+function buildCodeTable(unstable) {
+  const head = h('thead', null, h('tr', null,
+    h('th', { scope: 'col', class: 'n' }, 'Line'),
+    h('th', { scope: 'col' }, 'Scope'),
+    h('th', { scope: 'col', class: 'n' }, 'Lock'),
+    h('th', { scope: 'col', class: 'n' }, unstable ? 'Run 1\u2260 2' : 'Run'),
+    h('th', { scope: 'col' }, 'Drift'),
+    h('th', { scope: 'col' }, 'Source')));
+  const foldBody = h('tbody', { id: 'fold-top', hidden: true });
+  const mainBody = h('tbody');
+  SRC.forEach((text, i) => {
+    const n = i + 1;
+    (n <= FOLD_TO ? foldBody : mainBody).append(codeRow(n, text, unstable));
+  });
+  const foldLabel = h('span', null, `Show ${FOLD_TO} unchanged lines (1\u2013${FOLD_TO})`);
+  const foldBtn = h('button', { type: 'button', class: 'fold-btn', 'aria-expanded': 'false', 'aria-controls': 'fold-top' },
+    icon('chevron'), foldLabel);
+  foldBtn.addEventListener('click', () => {
+    const open = foldBody.hidden;
+    foldBody.hidden = !open;
+    foldBtn.setAttribute('aria-expanded', String(open));
+    foldLabel.textContent = open ? `Hide lines 1\u2013${FOLD_TO}` : `Show ${FOLD_TO} unchanged lines (1\u2013${FOLD_TO})`;
+  });
+  const parts = [head, h('tbody', null, h('tr', { class: 'fold' }, h('td', { colspan: '6' }, foldBtn))), foldBody, mainBody];
+  if (!unstable) {
+    parts.push(h('tbody', null,
+      h('tr', { class: 'gap' }, h('td', { colspan: '6' }, 'Lines 93\u201396: past the end of the file')),
+      h('tr', { id: 'L97', class: 'row row--warn', tabindex: '-1', 'data-cls': 'stale' },
+        h('td', { class: 'c-ln' }, '97'),
+        h('td', { class: 'c-scope' }),
+        h('td', { class: 'c-n' }, '1'),
+        h('td', { class: 'c-n hit-up' }, '\u2014'),
+        h('td', { class: 'c-d' }, dbadge('stale'), h('span', { class: 'vh' }, 'Stale')),
+        h('td', { class: 'c-src ghost-src' }, 'line not in source; the file now ends at line 92'))));
+  }
+  return h('table', { class: 'code', id: 'code-table' },
+    h('caption', { class: 'vh' }, 'fixtures/hal_qnx.c: lockfile expectation and observed hits per line'),
+    ...parts);
+}
+
+function chip(key, content) {
+  const b = h('button', { type: 'button', class: 'chip', 'data-filter': key,
+    'aria-pressed': String(filter === key), 'aria-controls': 'dlist code-table' },
+    icon('check'), content);
+  b.addEventListener('click', () => { filter = key; applyFilter(true); });
+  return b;
+}
+function driftButton(d) {
+  const c = CLASSES[d.cls];
+  const b = h('button', { type: 'button', class: 'ditem', 'data-id': d.id },
+    dbadge(d.cls),
+    h('span', null, h('span', { class: 'ditem-title' }, c.title), h('span', { class: 'ditem-loc' }, d.loc)),
+    h('span', { class: 'ditem-stat' }, d.stat),
+    h('span', { class: 'ditem-note' }, ...rich(d.note)));
+  b.addEventListener('click', () => jumpTo(d));
+  return b;
+}
+function scrollCodeTo(n) {
+  const row = document.getElementById('L' + n);
+  const box = $('.code-scroll');
+  if (!row || !box) return;
+  box.scrollTo({ top: Math.max(0, row.offsetTop - box.clientHeight / 3), behavior: reduceMotion.matches ? 'auto' : 'smooth' });
+}
+function jumpTo(d) {
+  $$('.ditem').forEach(b => {
+    if (b.dataset.id === d.id) b.setAttribute('aria-current', 'true'); else b.removeAttribute('aria-current');
+  });
+  $$('.row--focus').forEach(r => r.classList.remove('row--focus'));
+  range(d.from, d.to).forEach(n => { const r = document.getElementById('L' + n); if (r) r.classList.add('row--focus'); });
+  const box = $('.code-scroll');
+  box.scrollIntoView({ block: 'nearest', behavior: reduceMotion.matches ? 'auto' : 'smooth' });
+  scrollCodeTo(d.from);
+  const row = document.getElementById('L' + d.from);
+  if (row) row.focus({ preventScroll: true });
+  announce(`${CLASSES[d.cls].title} at ${d.loc}: ${d.stat}`);
+}
+function applyFilter(speak) {
+  const sec = $('#inspector');
+  $$('.chip', sec).forEach(c => c.setAttribute('aria-pressed', String(c.dataset.filter === filter)));
+  const dc = $('#dcount');
+  if (state !== 'drift') { if (dc) dc.textContent = 'Drift classification withheld.'; return; }
+  let shown = 0;
+  $$('#dlist > li', sec).forEach(li => {
+    const on = filter === 'all' || li.dataset.cls === filter;
+    li.hidden = !on;
+    if (on) shown += 1;
+  });
+  $$('tr[data-cls]', sec).forEach(tr => tr.classList.toggle('row--muted', filter !== 'all' && tr.dataset.cls !== filter));
+  const msg = filter === 'all'
+    ? `Showing all ${shown} drift items`
+    : `Showing ${shown} of ${DRIFTS.length} drift items: ${CLASSES[filter].title}`;
+  dc.textContent = msg;
+  if (speak) {
+    announce(msg);
+    if (filter !== 'all') {
+      const first = DRIFTS.find(d => d.cls === filter);
+      if (first) scrollCodeTo(first.from);
+    }
+  }
+}
+
+function renderInspector() {
+  const sec = $('#inspector');
+  sec.hidden = state === 'error';
+  setBlocked(sec, state === 'unstable');
+  if (state === 'error') { sec.replaceChildren(); return; }
+
+  if (state === 'pass') {
+    const [btn, panel] = disclosure({ closed: 'Show 3 unchanged files', open: 'Hide 3 unchanged files' },
+      filesList(FILES.pass, 'pass-files'));
+    sec.replaceChildren(
+      h('h2', { id: 'insp-title' }, 'Source drift inspector'),
+      h('p', { class: 'panel-sub' }, 'No line differs from coverage.lock, so there is nothing to inspect line by line.'),
+      btn, panel);
+    return;
+  }
+
+  const unstable = state === 'unstable';
+  const drifts = unstable ? [] : DRIFTS;
+  const count = c => (unstable ? '\u2013' : String(c === 'all' ? drifts.length : drifts.filter(d => d.cls === c).length));
+  const chips = h('div', { class: 'chips', role: 'group', 'aria-label': 'Filter drift items by class' },
+    chip('all', `All (${count('all')})`),
+    ...CLASS_ORDER.map(c => chip(c, [CLASSES[c].chip, ' ', h('span', { class: 'sym' }, `(${CLASSES[c].sym})`), ` (${count(c)})`])));
+  const list = unstable
+    ? h('div', { class: 'empty', id: 'dlist' }, 'No drift items: classification is withheld until both harvests match.')
+    : h('ul', { class: 'dlist', id: 'dlist', 'aria-label': 'Drift items' },
+        ...drifts.map(d => h('li', { 'data-cls': d.cls }, driftButton(d))));
+  const codebox = h('div', { class: 'codebox' },
+    h('div', { class: 'codebox-head' },
+      h('p', { class: 'codebox-file' }, icon('file'), h('code', null, 'fixtures/hal_qnx.c'),
+        h('span', null, unstable ? '4 divergent lines \u00b7 92 lines' : '4 drift items \u00b7 92 lines')),
+      copyButton(CMD.file, { extra: h('code', null, CMD.file) })),
+    h('p', { class: 'code-legend' },
+      h('span', null, h('span', { class: 'scope' }, 'QNX'), 'inside ', h('code', null, '#ifdef __QNX__')),
+      h('span', null, h('span', { class: 'scope scope--host' }, 'host'), 'not built for QNX (n/a)'),
+      h('span', null, 'Lock = coverage.lock \u00b7 Run = observed hits'),
+      h('span', null, 'Count changes that stay above zero are not drift')),
+    h('div', { class: 'code-scroll', tabindex: '0', role: 'region', 'aria-label': 'Source of fixtures/hal_qnx.c with hit counts' },
+      buildCodeTable(unstable)));
+  const others = FILES.drift.slice(1);
+  const [btn, panel] = disclosure(
+    { closed: `Show ${others.length} files without drift`, open: `Hide ${others.length} files without drift` },
+    filesList(others, 'unchanged-files'));
+
+  sec.replaceChildren(
+    h('div', { class: 'insp-head' },
+      h('div', null,
+        h('h2', { id: 'insp-title' }, 'Source drift inspector'),
+        h('p', { class: 'panel-sub' }, unstable
+          ? 'Locked while the harvests disagree.'
+          : 'The first drifted file opens automatically. Filter by drift class, then pick an item to jump to its lines.'))),
+    chips,
+    h('p', { class: 'dcount', id: 'dcount' }),
+    h('div', { class: 'insp-body' }, list, codebox),
+    btn, panel);
+  applyFilter(false);
+}
+
+/* =========================================================
+   State control (mockup preview only)
+   ========================================================= */
+function syncUrl() {
+  try {
+    const u = new URL(window.location.href);
+    if (state === 'drift') u.searchParams.delete('state'); else u.searchParams.set('state', state);
+    if (demo) u.searchParams.set('demo', '1'); else u.searchParams.delete('demo');
+    window.history.replaceState(null, '', u);
+  } catch (_) { /* file:// in some browsers: URL sync is optional */ }
+}
+function render(animate) {
+  document.body.dataset.state = state;
+  $$('[data-state-btn]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.stateBtn === state)));
+  renderDemo();
+  renderMeta();
+  renderVerdict(animate);
+  renderKpis();
+  renderDivergence();
+  renderLeft();
+  renderActions();
+  renderBlockedNote();
+  renderInspector();
+  document.title = `${TITLES[state]} Cove coverage report \u00b7 fixtures/coverage.lock${demo ? ' \u00b7 DEMO' : ''}`;
+}
+function setState(next) {
+  if (!VERDICT[next] || next === state) return;
+  state = next;
+  filter = 'all';
+  render(true);
+  syncUrl();
+  announce(`Preview state ${TITLES[next]}, exit ${VERDICT[next].exit.code}. ${VERDICT[next].lead}`);
+}
+
+const params = new URLSearchParams(window.location.search);
+demo = params.get('demo') === '1';
+if (VERDICT[params.get('state')]) state = params.get('state');
+
+$$('[data-state-btn]').forEach(b => b.addEventListener('click', () => setState(b.dataset.stateBtn)));
+$('#demo-toggle').addEventListener('click', () => {
+  demo = !demo;
+  render(false);
+  syncUrl();
+  announce(demo ? 'Demo disclosure on: DEMO MODE: CACHED QNX 8.0 FIXTURE.' : 'Demo disclosure off: live QEMU run.');
+});
+render(false);
+})();
+</script>
+</body>
+</html>

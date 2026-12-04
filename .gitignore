@@ -1,6 +1,7 @@
 # Local workspace & agent scratch
 .scratch/
 .worktrees/
+.deja/
 .env
 .env.local
 CLAUDE.local.md
