@@ -19,7 +19,7 @@ stopped** and is out of the critical path. The minimal image boots on
 | 1 | `/dev/coverage` registered with `resmgr_attach()`, served by `dispatch_block()`/`dispatch_handler()`, and exercised over the pathname namespace (`open()`+`write()`) by the fixture; the test asserts `pathname selftest rc=0` | `coverage_resmgr.c`, `collector_hooks.c` (`cove_selftest_pathname`), `spike_fixture.c`, `test_ifs_build.py` |
 | 2 | `MsgError()` on every failure / `MsgReply()` on success; `srcmsglen` validated (min 2 bytes, max `sizeof cove_msg_t`); `resmgr_msgread()` failure -> `EFAULT`; pulse (`rcvid == 0`) skipped with `_RESMGR_NOREPLY` | `custom_msg()` |
 | 3 | `setenv()` return checked (fail fast, never dump outside `/dev/shmem`); `ferror()` checked before FLUSH so a truncated `.gcda` is never framed | `cove_collect_gcov()` |
-| 4 | Frame assembled once into one buffer and emitted by a single `write_all()` that retries short writes and `EINTR`; the ~87 KiB frame buffer is `static` (does not fit a thread stack) | `write_frame()`, `write_all()` |
+| 4 | Frame assembled once into one buffer and emitted by a single `write_all()` that retries short writes and `EINTR`; the ~87 KiB frame buffer is `static` so it stays off the stack | `write_frame()`, `write_all()` |
 | 5 | `MODE` tracked from record types (`gcov`/`pc`); a mixed harvest is rejected with `EINVAL`; `SEQ` is a real 32-bit record | `apply_record()` |
 | 6 | `scripts/build_ifs.sh` creates and exports `TMPDIR="$ROOT/.scratch/tmp"` before qcc/mkifs, and bind-mounts that dir over `/tmp` in a private mount namespace so qcc's glibc `tmpnam()` scratch cannot escape scratch | `scripts/build_ifs.sh` |
 | 7 | Integration test: `-nographic -no-reboot`, hard wall-clock deadline, selector reads, QEMU always terminated + reaped; strict envelope (exactly one frame, no duplicate keys, `VERSION=1`, `MODE` in {gcov,pc}, numeric `SEQ`, strict RFC 4648 base64, 8 lowercase hex CRC32 over decoded payload) | `tests/integration/test_ifs_build.py` |
@@ -35,8 +35,10 @@ stopped** and is out of the critical path. The minimal image boots on
   `COVE_TRANSPORT=tcp`, `COVE_TCP_HOST`, `COVE_TCP_PORT`) and writes the
   identical `@@COVE_START@@ ... @@COVE_END@@` envelope.
 - `libsocket.so.4` is resolved with `dlopen()` + `dlsym()` at run time, not
-  linked: the minimal image has no `libsocket` `DT_NEEDED`, so it boots; on a
-  full `io-sock` image the same binary exports over TCP with no rebuild.
+  linked: the minimal image has no `libsocket` `DT_NEEDED`, so it boots. A real
+  TCP link additionally needs a larger image (`io-sock`, `pci-server`, PCI hw
+  modules, `slogger2`, `random`/`qcrypto`); that image is not built here and is
+  a follow-up ticket, not a rebuild of this binary.
 - TCP fails closed: with no io-sock it prints `tcp connect ... failed` and exits
   non-zero, never falling back to `/dev/ser1` (asserted by
   `test_tcp_transport_is_selectable_and_fails_closed`).
@@ -91,7 +93,11 @@ Appended to `agent_memory/pitfalls.md`:
 
 1. **Linking `-lsocket` breaks the minimal image** - `libsocket.so.4` becomes a
    `DT_NEEDED` entry and the loader resolves it before `main()`. Use `dlopen()`.
+   (Verified: a `-lsocket` probe image dies with `ldd:FATAL: Could not load
+   library libsocket.so.4`.)
 2. **`qcc` scratch goes to `/tmp` regardless of `TMPDIR`** - driver uses glibc
    `tmpnam()`. Bind `.scratch/tmp` over `/tmp` in a private mount namespace.
-3. **`COVE_MAX_FRAME` must not live on the thread stack** - ~87 KiB frame vs the
-   default QNX thread stack; declare it `static`.
+3. **`io-sock` will not attach a NIC in a minimal IFS** - it needs `slogger2`,
+   a `random`/`qcrypto` service with `/etc/qcrypto.conf`, and a `pci-server`
+   with the PCI hw modules loaded. `/dev/socket` appearing does not mean
+   `vtnet0` exists; `ifconfig -a` still showed only `lo0`/`enc0`.

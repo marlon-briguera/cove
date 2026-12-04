@@ -133,7 +133,7 @@ static int write_frame(void)
     size_t b64 = b64_encode(g_payload, g_payload_len, g_b64, sizeof g_b64);
     if (b64 == 0) return -1;
 
-    /* ~87 KiB: too big for the default QNX thread stack. */
+    /* ~87 KiB: keep it off the stack; the resmgr serves one client at a time. */
     static char frame[COVE_MAX_FRAME];
     size_t o = 0;
     char vars[64];
@@ -376,7 +376,8 @@ static int open_sink(const char *transport, const char *host, int port)
 
 int main(int argc, char **argv)
 {
-    const char *transport = getenv("COVE_TRANSPORT");    const char *host = getenv("COVE_TCP_HOST");
+    const char *transport = getenv("COVE_TRANSPORT");
+    const char *host = getenv("COVE_TCP_HOST");
     const char *port_env = getenv("COVE_TCP_PORT");
     int port = COVE_TCP_PORT;
 
