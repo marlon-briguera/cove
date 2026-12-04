@@ -39,6 +39,17 @@ When a team edits code inside a `#ifdef __QNX__` block and runs Linux `gcov` in 
 - Write all temporary files strictly under `.scratch/` (never `/tmp`).
 - Use Markdown (`.md`) for all human/AI-authored artifacts (tickets, specs, plans, handoffs, pitfalls, ADRs). Use JSON only for machine-parsed artifacts (`coverage.lock`, harvest fixtures).
 
+### Tech Stack
+
+| Layer | Language / Technology | Key Tools & Libraries | Notes |
+| :--- | :--- | :--- | :--- |
+| **Host CLI, Runner, Reconciler & Renderer** (`src/cove/`) | **Python 3.11+** (local: `3.13.9`) | Standard library only (`argparse`, `dataclasses`, `subprocess`, `socket`, `zlib`, `base64`, `hashlib`, `json`, `html`, `http.server`, `pathlib`) | Zero third-party runtime dependencies; installs via `pyproject.toml` (`setuptools`). |
+| **QNX Target Resource Manager & Fixtures** (`qnx_agent/`, `fixtures/`) | **C11** | QNX SDP 8.0 (`qcc -Vgcc_ntox86_64`, `mkifs`), `<sys/neutrino.h>`, `<sys/dispatch.h>`, `<sys/iofunc.h>` | Native user-space `/dev/coverage` (`ChannelCreate` / `MsgReceive` / `MsgReply`); `__gcov_dump` spike with `-finstrument-functions` fallback. |
+| **Host Symbolization** | QNX SDP 8.0 host binaries | `ntox86_64-gcov` (gcov path) or `ntox86_64-addr2line` (PC fallback path) | Invoked from `symbolizer.py` with explicit `argv` lists; scratch files strictly under `.scratch/`. |
+| **Target Emulator** | **QEMU** (`qemu-system-x86_64`) | `-nographic -no-reboot`, `/dev/ser1` UART (default) or `vtnet` TCP (`--transport=tcp`) | Ephemeral per-run child process with 15s hard timeout; never touches Docker or KVM VMs. |
+| **Static HTML Report** (`out/report.html`, `docs/design/mockup.html`) | **HTML5 + inline CSS + vanilla JS** | Zero frameworks, zero bundlers, zero external CDN/font requests | Self-contained offline file; visual design & Gate 3 mockup exclusively by **Claude Opus 5.5 + Astra 6.2**. |
+| **Build, Scripts & Tests** | **GNU Make**, **Bash**, **pytest** | `Makefile` (`check-fast`, `check-full`, `demo-smoke`, `build-ifs`), `scripts/build_ifs.sh`, `tests/unit/`, `tests/integration/` | Strict TDD (`Red -> Green -> Refactor`). |
+
 ---
 
 ## 2. End-to-End Architecture
