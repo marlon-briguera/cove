@@ -177,7 +177,8 @@ Append-only log of non-obvious failures, environment gotchas, and verified worka
   guest and dials `10.0.2.2:5005`, which slirp already maps to host loopback,
   so the **host must listen on 5005** and no forward rule is needed (or legal).
 - **Workaround:** bind `127.0.0.1:5005` with `socket.create_server` (SO_REUSEADDR)
-  *before* spawning QEMU; pass only `-netdev user,id=cove -device e1000,netdev=cove`.
+  *before* spawning QEMU; pass only `-netdev user,id=cove -device virtio-net-pci,netdev=cove`
+  (the QNX `vtnet` driver binds to virtio-net, not the older `e1000` emulation).
   Probe port availability with `socket.create_server`, not a bare `bind` — a
   TIME_WAIT socket otherwise reads as "port busy" and skips the test.
 
