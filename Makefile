@@ -9,10 +9,11 @@ SCRATCH_TMP := $(SCRATCH)/tmp
 # The recipe checks $QNX_SDP itself: Make's strip/wildcard would silently accept
 # '/home/pancho/qnx800 ' by dropping the space. An explicitly empty QNX_SDP stays
 # empty, so it is refused rather than read as /.
-# A command-line override is refused because Make strips surrounding whitespace
-# from 'QNX_SDP=/path ' before it reaches the export, hiding the bad value.
+# A command-line override is refused because GNU Make 4.4.1 strips leading
+# whitespace from 'QNX_SDP= /path' before it reaches the export, hiding the bad
+# value.
 ifeq ($(origin QNX_SDP), command line)
-$(error QNX_SDP must be passed via the environment, not the command line (GNU Make strips whitespace): QNX_SDP=/path/to/qnx800 make check-full)
+$(error QNX_SDP must be passed via the environment, not the command line (GNU Make strips leading whitespace): QNX_SDP=/path/to/qnx800 make check-full)
 endif
 QNX_SDP ?= /home/pancho/qnx800
 export QNX_SDP
@@ -49,9 +50,9 @@ check-fast: ensure-scratch
 
 # Fail closed on a missing prerequisite: pytest would skip the live suite and the
 # gate would report success with 0 integration tests ever run.
+# '-z' first: bash would otherwise test '' as '/' + '/qnxsdp-env.sh'.
 check-full: check-fast
 	@missing=""; \
-	# '-z' first: bash would otherwise test '' as '/' + '/qnxsdp-env.sh'.
 	if [ -z "$$QNX_SDP" ] || [ ! -f "$$QNX_SDP/qnxsdp-env.sh" ]; then \
 		missing="$$missing QNX SDP (QNX_SDP='$$QNX_SDP' has no regular qnxsdp-env.sh)"; \
 	fi; \

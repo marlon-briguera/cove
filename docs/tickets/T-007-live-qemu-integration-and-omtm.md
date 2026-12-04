@@ -117,7 +117,7 @@ Negative paths all exit non-zero with the diagnostic, verified at this commit:
 
 | # | Finding | Fix |
 | :-- | :--- | :--- |
-| 1 | A command-line `QNX_SDP='/sdk '` override was silently stripped by GNU Make before `export`, so the shell-side check never saw the padding | `Makefile` errors out on `ifeq ($(origin QNX_SDP), command line)` with a message telling callers to pass it via the environment (`QNX_SDP=/path make check-full`). Regression test `test_make_refuses_a_command_line_qnx_sdp`. |
+| 1 | A command-line `QNX_SDP=' /sdk'` override had its leading whitespace stripped by GNU Make 4.4.1 before `export`, so the shell-side check never saw the padding | `Makefile` errors out on `ifeq ($(origin QNX_SDP), command line)` with a message telling callers to pass it via the environment (`QNX_SDP=/path make check-full`). Regression test `test_make_refuses_a_command_line_qnx_sdp`. |
 | 2 | The shell test `[ ! -f "$$QNX_SDP/qnxsdp-env.sh" ]` read an empty `QNX_SDP` as `/qnxsdp-env.sh` | The test is now `[ -z "$$QNX_SDP" ] || [ ! -f "$$QNX_SDP/qnxsdp-env.sh" ]`, so an empty value is refused unconditionally. |
 | 3 | `test_make_check_full_refuses_a_space_padded_qnx_sdp` depended on the host `/home/pancho/qnx800`, so it could not fail on a host without the SDK | The test builds a fake SDK under `tmp_path` with a regular `qnxsdp-env.sh` and passes `QNX_SDP=' <fake_sdk>'`. Verified red at `9d66f53` on both new tests. |
 
