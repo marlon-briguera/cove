@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
-import shutil
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,6 +13,10 @@ from typing import Literal
 
 SCHEMA_VERSION = 1
 BACKUP_SUFFIX = ".bak"
+
+
+class UnsupportedSchemaVersion(ValueError):
+    """Lockfile declares a schema version this build cannot read."""
 
 
 @dataclass(frozen=True)
@@ -94,12 +98,38 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _staging_dir(path: Path) -> Path:
+    """Stage temp files under the repo's ``.scratch/`` when it shares ``path``'s filesystem."""
+    parent = path.parent
+    for candidate in (parent, *parent.parents):
+        if (candidate / ".git").exists():
+            scratch = candidate / ".scratch"
+            try:
+                scratch.mkdir(parents=True, exist_ok=True)
+                same_fs = os.stat(scratch).st_dev == os.stat(parent).st_dev
+            except OSError:
+                same_fs = False
+            return scratch if same_fs else parent
+    return parent
+
+
 def _atomic_write(path: Path, data: str | bytes) -> None:
-    """Write via a sibling temp file so an interrupted write never truncates ``path``."""
+    """Write via a temp file so an interrupted write never truncates ``path``."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    staging = _staging_dir(path)
     try:
-        mode, encoding = ("wb", None) if isinstance(data, bytes) else ("w", "utf-8")
+        _write_staged(path, staging, data)
+    except OSError as exc:
+        # shortcut: st_dev pre-check misses bind/overlay mounts, retry beside target on EXDEV
+        if exc.errno != errno.EXDEV or staging == path.parent:
+            raise
+        _write_staged(path, path.parent, data)
+
+
+def _write_staged(path: Path, directory: Path, data: str | bytes) -> None:
+    mode, encoding = ("wb", None) if isinstance(data, bytes) else ("w", "utf-8")
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=f".{path.name}.", suffix=".tmp")
+    try:
         with os.fdopen(fd, mode, encoding=encoding) as handle:
             handle.write(data)
         os.replace(tmp, path)
@@ -137,11 +167,14 @@ def load_lockfile(path: Path) -> Lockfile:
     _require(isinstance(payload, dict), "lockfile must be a JSON object")
     _require("schema_version" in payload, "lockfile missing required field 'schema_version'")
     version = payload["schema_version"]
-    _require(_is_int(version), f"schema_version must be an integer, got {version!r}")
     _require(
-        version == SCHEMA_VERSION,
-        f"unsupported schema_version {version!r}; expected {SCHEMA_VERSION}",
+        _is_int(version),
+        f"schema_version must be an integer, got {version!r}",
     )
+    if version != SCHEMA_VERSION:
+        raise UnsupportedSchemaVersion(
+            f"unsupported schema_version {version!r}; expected {SCHEMA_VERSION}"
+        )
     _require("fixture_sha256" in payload, "lockfile missing required field 'fixture_sha256'")
     fixture_sha256 = payload["fixture_sha256"]
     _require(
@@ -163,6 +196,11 @@ def load_lockfile(path: Path) -> Lockfile:
             isinstance(lines, list) and all(_is_int(line) for line in lines),
             f"files[{file!r}].qnx_only_lines must be a list of integers",
         )
+        for line in lines:
+            _require(
+                line > 0,
+                f"files[{file!r}].qnx_only_lines line {line!r} must be a positive integer",
+            )
         _require("expected" in entry, f"files[{file!r}] missing required field 'expected'")
         raw_expected = entry["expected"]
         _require(
@@ -176,12 +214,16 @@ def load_lockfile(path: Path) -> Lockfile:
             except (TypeError, ValueError):
                 line_no = None
             _require(
-                line_no is not None and str(line_no) == str(line),
-                f"files[{file!r}].expected key {line!r} must be an integer string",
+                line_no is not None and str(line_no) == str(line) and line_no > 0,
+                f"files[{file!r}].expected key {line!r} must be a positive integer string",
             )
             _require(
                 _is_int(hits),
                 f"files[{file!r}].expected[{line!r}] must be an integer, got {hits!r}",
+            )
+            _require(
+                hits >= 0,
+                f"files[{file!r}].expected[{line!r}] hits must be non-negative, got {hits!r}",
             )
             expected[line_no] = hits
         files[file] = FileLock(
@@ -200,11 +242,14 @@ def apply_lockfile(
     ``qnx_only_map=None`` preserves the existing lock's ``qnx_only_lines``.
     """
     backup = lock_path.with_name(lock_path.name + BACKUP_SUFFIX)
+    previous_backup = backup.read_bytes() if backup.exists() else None
     existing_bytes = lock_path.read_bytes() if lock_path.exists() else None
     existing = None
     if existing_bytes is not None:
         try:
             existing = load_lockfile(lock_path)
+        except UnsupportedSchemaVersion:
+            raise  # never overwrite a lock a newer build owns
         except (OSError, ValueError):
             existing = None  # corrupt lock: keep the previous good .bak
         if existing is not None:
@@ -226,7 +271,17 @@ def apply_lockfile(
             for file, lines in harvest.lines.items()
         },
     )
-    save_lockfile(lock, lock_path)
+    try:
+        save_lockfile(lock, lock_path)
+    except BaseException:
+        try:
+            if previous_backup is None:
+                backup.unlink(missing_ok=True)
+            else:
+                _atomic_write(backup, previous_backup)
+        except OSError:
+            pass  # the original failure is the one worth reporting
+        raise
     return backup
 
 
@@ -234,4 +289,4 @@ def undo_lockfile(lock_path: Path) -> None:
     backup = lock_path.with_name(lock_path.name + BACKUP_SUFFIX)
     if not backup.exists():
         raise FileNotFoundError(f"no {backup.name} to restore next to {lock_path}")
-    shutil.copyfile(backup, lock_path)
+    _atomic_write(lock_path, backup.read_bytes())

@@ -1,6 +1,7 @@
 """Behaviour tests for Cove's canonical models and lockfile apply/undo."""
 
 import dataclasses
+import errno
 import hashlib
 import json
 import os
@@ -13,6 +14,7 @@ from cove.models import (
     Harvest,
     Lockfile,
     PlanResult,
+    _staging_dir,
     apply_lockfile,
     load_lockfile,
     save_lockfile,
@@ -294,3 +296,144 @@ def test_models_are_frozen():
 
     with pytest.raises(dataclasses.FrozenInstanceError):
         lock.schema_version = 2
+
+
+def test_apply_rolls_back_backup_when_second_replace_fails(tmp_path, monkeypatch):
+    path = tmp_path / "coverage.lock"
+    backup = path.with_name("coverage.lock.bak")
+    previous_bak = b'{"schema_version": 1, "fixture_sha256": "first", "files": {}}'
+    lock_before = b'{"schema_version": 1, "fixture_sha256": "second", "files": {}}'
+    _write(path, lock_before)
+    _write(backup, previous_bak)
+
+    real_replace = os.replace
+    calls = 0
+
+    def flaky(src, dst, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("disk full")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr("cove.models.os.replace", flaky)
+
+    with pytest.raises(OSError, match="disk full"):
+        apply_lockfile(Harvest(mode="pc", fixture_sha256="a" * 64, lines={"a.c": {1: 1}}), path)
+
+    assert backup.read_bytes() == previous_bak
+    assert path.read_bytes() == lock_before
+
+
+def test_undo_failure_does_not_truncate_lockfile(tmp_path, monkeypatch):
+    path = tmp_path / "coverage.lock"
+    _write(path, b'{"schema_version": 1, "fixture_sha256": "old", "files": {}}')
+    apply_lockfile(Harvest(mode="pc", fixture_sha256="c" * 64, lines={"a.c": {1: 1}}), path)
+    lock_before = path.read_bytes()
+
+    def broken_replace(src, dst, *args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("cove.models.os.replace", broken_replace)
+
+    with pytest.raises(OSError, match="disk full"):
+        undo_lockfile(path)
+
+    assert path.read_bytes() == lock_before
+
+
+def test_apply_refuses_unsupported_schema_without_touching_bytes(tmp_path):
+    path = tmp_path / "coverage.lock"
+    original = b'{"schema_version": 2, "fixture_sha256": "future", "files": {}}'
+    _write(path, original)
+
+    with pytest.raises(ValueError, match="schema_version"):
+        apply_lockfile(Harvest(mode="pc", fixture_sha256="a" * 64, lines={"a.c": {1: 1}}), path)
+
+    assert path.read_bytes() == original
+    assert not path.with_name("coverage.lock.bak").exists()
+
+
+def test_load_rejects_zero_and_negative_qnx_only_lines(tmp_path):
+    path = tmp_path / "coverage.lock"
+    payload = {
+        "schema_version": 1,
+        "fixture_sha256": "",
+        "files": {"a.c": {"qnx_only_lines": [0, 4], "expected": {}}},
+    }
+    _write(path, json.dumps(payload).encode())
+
+    with pytest.raises(ValueError, match=r"files\['a.c'\]\.qnx_only_lines.*line 0"):
+        load_lockfile(path)
+
+
+def test_load_rejects_zero_expected_line(tmp_path):
+    path = tmp_path / "coverage.lock"
+    payload = {
+        "schema_version": 1,
+        "fixture_sha256": "",
+        "files": {"a.c": {"qnx_only_lines": [], "expected": {"0": 1}}},
+    }
+    _write(path, json.dumps(payload).encode())
+
+    with pytest.raises(ValueError, match=r"files\['a.c'\]\.expected key '0'.*positive"):
+        load_lockfile(path)
+
+
+def test_load_rejects_negative_hit_count(tmp_path):
+    path = tmp_path / "coverage.lock"
+    payload = {
+        "schema_version": 1,
+        "fixture_sha256": "",
+        "files": {"a.c": {"qnx_only_lines": [], "expected": {"7": -1}}},
+    }
+    _write(path, json.dumps(payload).encode())
+
+    with pytest.raises(ValueError, match=r"files\['a.c'\]\.expected\['7'\] hits.*non-negative"):
+        load_lockfile(path)
+
+
+def test_staging_dir_for_repo_root_lockfile_uses_repo_scratch(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    path = repo / "coverage.lock"
+
+    staging = _staging_dir(path)
+
+    assert staging == repo / ".scratch"
+    assert staging.is_dir()
+
+
+def test_save_in_repo_root_leaves_no_temp_file_in_root(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    path = repo / "coverage.lock"
+
+    save_lockfile(_lock(), path)
+
+    assert path.exists()
+    assert list(repo.glob(".*.tmp")) == []
+    assert list((repo / ".scratch").glob(".*.tmp")) == []
+
+
+def test_atomic_write_retries_beside_target_on_exdev(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    path = repo / "coverage.lock"
+    real_replace = os.replace
+    attempts = []
+    repo_scratch = str(repo / ".scratch")
+
+    def cross_device(src, dst, *args, **kwargs):
+        attempts.append(str(src))
+        if str(src).startswith(repo_scratch):
+            raise OSError(errno.EXDEV, "cross-device link")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr("cove.models.os.replace", cross_device)
+
+    save_lockfile(_lock(), path)
+
+    assert len(attempts) == 2
+    assert load_lockfile(path) == _lock()
+    assert list(repo.glob(".*.tmp")) == []

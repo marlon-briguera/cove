@@ -59,3 +59,15 @@ All six findings fixed test-first. New tests were added to `tests/unit/test_mode
 6. **Scratch-only pytest** — `pyproject.toml` `addopts` gains `--basetemp=.scratch/pytest` (`.scratch/` is gitignored). Test: `test_pytest_temp_files_stay_in_repo_scratch` asserts `tmp_path` lives under the repo's `.scratch/`; a manual `/tmp` listing before/after a run was unchanged (243 entries both times).
 
 **Verification (round 2):** `make check-fast` -> `...........................  [100%]` (27 passed), `compileall` clean.
+
+## Review Round 2 (final 5) — CHANGES_REQUESTED Fixes (Sol 6.2)
+
+All five fixed test-first; the new tests were confirmed failing against the previous `models.py` before implementation.
+
+1. **Recoverable apply** — `apply_lockfile` snapshots the prior `.bak` bytes before writing the new backup and, if the subsequent active-lock write fails, restores that snapshot (or removes a backup it just created). Test: `test_apply_rolls_back_backup_when_second_replace_fails` (fails the 2nd `os.replace`; asserts old `.bak` and old lock survive).
+2. **Recoverable undo** — `undo_lockfile` now uses `_atomic_write` instead of `shutil.copyfile`; a failed restore leaves `coverage.lock` intact. Test: `test_undo_failure_does_not_truncate_lockfile`.
+3. **Backup before replacement** — `load_lockfile` raises `UnsupportedSchemaVersion` (a `ValueError`) for a non-current `schema_version`; `apply_lockfile` lets it propagate and touches nothing, so a `schema_version=2` lock is never silently overwritten and no backups are written. Test: `test_apply_refuses_unsupported_schema_without_touching_bytes`.
+4. **Lockfile schema validation** — `qnx_only_lines` entries and `expected` keys must be `> 0`; hit counts must be `>= 0`. Field-specific `ValueError` messages. Tests: `test_load_rejects_zero_and_negative_qnx_only_lines`, `test_load_rejects_zero_expected_line`, `test_load_rejects_negative_hit_count`.
+5. **Scratch staging** — `_staging_dir` finds the repo root (nearest ancestor with `.git`) and stages under `.scratch/` when it is on the same `st_dev`; otherwise falls back to the target's parent. `_atomic_write` also retries beside the target on `EXDEV` (as a safety net for `st_dev` checks that miss bind/overlay mounts). Tests: `test_staging_dir_for_repo_root_lockfile_uses_repo_scratch`, `test_save_in_repo_root_leaves_no_temp_file_in_root`, `test_atomic_write_retries_beside_target_on_exdev`.
+
+**Verification:** `make check-fast` -> `....................................  [100%]` (36 passed), `compileall` clean. `make check-full` also clean (no integration tests yet).
