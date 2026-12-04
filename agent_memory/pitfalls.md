@@ -77,3 +77,40 @@ Append-only log of non-obvious failures, environment gotchas, and verified worka
 - **Workaround:** after writing, `chmod` the temp file to `0o666 & ~umask`
   before `os.replace`, so the report gets ordinary artifact permissions while
   staying atomically published and never written to `/tmp`.
+
+## [cli] `--html` pointing at `--lock` truncates the baseline (2026-12-04)
+- **Symptom:** Sol 6.2 review finding #1 — `plan --lock X --html X` reconciled
+  fine, then wrote the report *over* the lockfile; the lock was gone.
+- **Root Cause:** the renderer is told nothing about which paths are inputs; the
+  write happened after the read with no guard.
+- **Workaround:** compare `Path(html).resolve()` against the resolved `--lock`
+  (and `--file`) *before* reconciling; mismatch -> exit `2`, inputs untouched.
+  Use `resolve()` so `nested/../coverage.lock` is caught too.
+
+## [render] Copyable HTML commands were hard-coded, not replayable (2026-12-04)
+- **Symptom:** the report told users `cove apply --demo --lock
+  fixtures/coverage.lock` even when they selected another `--lock`, and long
+  button labels lost the real trailing args.
+- **Root Cause:** command strings were folded inline; `result.files` was never
+  consulted for per-file buttons.
+- **Workaround:** build every command with `shlex.join([...])` (proper quoting of
+  spaces/quotes) **before** `html.escape`, thread the selected `lock_path` into
+  `render_html`, and emit one `cmd-file-<i>` block for each `result.files` row.
+
+## [cli] Writing the report after printing its path hides failures (2026-12-04)
+- **Symptom:** a disk-full `os.replace` printed `HTML report: ...` and
+  `Exit 1` first, then `cove: error: disk full` — success advertised before it
+  existed.
+- **Root Cause:** `print(render_cli(...))` ran before `_atomic_write_text`.
+- **Workaround:** write the HTML first; only print the plan (with
+  `report_path=`) once the atomic replace succeeded. A failure yields a single
+  stderr line and exit `2`, stdout empty (asserted).
+
+## [make] `demo-smoke` could pass with "0 stale" (2026-12-04)
+- **Symptom:** grepping each drift class name matched the legend/summary text,
+  so a regression that dropped the stale class still passed.
+- **Root Cause:** bare `grep -q "<class>"` matches any occurrence, including
+  `0 <class>`.
+- **Workaround:** require `"1 <class>"`, and pin one exact diff line per class
+  (`- 39`, `+ 55`, `~ 999`, `! 57`). Note `grep -qF -- "$$expected"` needs the
+  `--` because the first diff token is a literal `-`.

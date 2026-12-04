@@ -1,12 +1,21 @@
 """Behaviour tests for the Terraform-style CLI plan and the escaped HTML report."""
 
+import html
+import json
 import re
+import shlex
+import shutil
+import subprocess
+from dataclasses import replace
 from pathlib import Path
+
+import pytest
 
 from cove.demo import load_demo_harvests
 from cove.models import (
     DivergenceItem,
     DriftItem,
+    FileSummary,
     PlanResult,
     load_lockfile,
 )
@@ -209,6 +218,65 @@ def test_html_report_embeds_copyable_repro_apply_and_undo_commands() -> None:
     assert 'id="cmd-undo"' in text
 
 
+def _commands(text: str, element_id: str) -> str:
+    match = re.search(rf'<code id="{element_id}" class="cmd">(.*?)</code>', text)
+    assert match is not None, f"missing {element_id}"
+    return html.unescape(match.group(1))
+
+
+def test_html_apply_and_undo_quote_the_actual_selected_lock_path() -> None:
+    lock = "fixtures/dir with space/co&ver \"x\"/coverage.lock"
+
+    text = render_html(_drift_result(), lock_path=lock)
+
+    # The page shows the shell-quoted command; a copy-paste replays the args.
+    assert shlex.split(_commands(text, "cmd-apply")) == [
+        "cove", "apply", "--demo", "--lock", lock,
+    ]
+    assert shlex.split(_commands(text, "cmd-undo")) == ["cove", "undo", "--lock", lock]
+    # Escaping happens after quoting, so the lock path cannot inject markup.
+    assert 'co&amp;ver &quot;x&quot;' in text
+
+
+def test_html_apply_drops_demo_flag_for_a_live_plan() -> None:
+    text = render_html(_pass_result(), lock_path="ci/coverage.lock")
+
+    assert shlex.split(_commands(text, "cmd-apply")) == [
+        "cove", "apply", "--lock", "ci/coverage.lock",
+    ]
+
+
+def test_html_defaults_to_coverage_lock_for_a_nonexistent_lock_path_omitted_plan() -> None:
+    result = PlanResult(
+        verdict="PASS", exit_code=0, demo_mode=True, run1_total_hits=0,
+        run2_total_hits=0, qnx_only_hit=0, qnx_only_total=0, qnx_only_lock_hit=0,
+        divergences=(), drifts=(), files=(), repro_command="cove plan",
+    )
+
+    text = render_html(result)
+
+    assert "--lock fixtures/coverage.lock" in _commands(text, "cmd-apply")
+
+
+def test_html_offers_a_copyable_plan_command_for_every_file() -> None:
+    base = _drift_result()
+    result = replace(
+        base,
+        files=(
+            FileSummary("fixtures/hal_qnx.c", 1, 1, 0, 0, 4),
+            FileSummary("fixtures/other file.c", 1, 1, 0, 0, 0),
+        ),
+    )
+
+    text = render_html(result, lock_path="fixtures/coverage.lock")
+
+    for index, file in enumerate(("fixtures/hal_qnx.c", "fixtures/other file.c")):
+        assert shlex.split(_commands(text, f"cmd-file-{index}")) == [
+            "cove", "plan", "--demo", "--lock", "fixtures/coverage.lock", "--file", file,
+        ]
+        assert f'data-copy="cmd-file-{index}"' in text
+
+
 def test_html_demo_banner_is_visible_for_a_demo_result() -> None:
     text = render_html(_drift_result())
 
@@ -228,6 +296,43 @@ def test_html_demo_banner_stays_hidden_until_query_flag_for_a_live_result() -> N
     assert "URLSearchParams" in text
     assert "get('demo')" in text
     assert "DEMO MODE: CACHED QNX 8.0 FIXTURE" in text
+
+
+def test_html_embedded_script_unhides_the_banner_only_with_demo_flag(
+    tmp_path: Path,
+) -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is required to execute the embedded report script")
+
+    text = render_html(_pass_result())
+    script = re.search(r"<script>\n(.*?)</script>", text, re.DOTALL)
+    assert script is not None
+
+    harness = tmp_path / "run_script.js"
+    harness.write_text(
+        "const src = " + json.dumps(script.group(1)) + ";\n"
+        "function run(search) {\n"
+        "  const banner = { hidden: true };\n"
+        "  globalThis.location = { search };\n"
+        "  globalThis.document = {\n"
+        "    getElementById: (id) => (id === 'demo-banner' ? banner : null),\n"
+        "    querySelectorAll: () => [],\n"
+        "  };\n"
+        "  new Function(src)();\n"
+        "  return banner.hidden;\n"
+        "}\n"
+        "process.stdout.write(JSON.stringify({"
+        "withFlag: run('?demo=1'), without: run('')}));\n",
+        encoding="utf-8",
+    )
+
+    completed = subprocess.run(
+        [node, str(harness)], capture_output=True, text=True, check=True
+    )
+    hidden = json.loads(completed.stdout)
+
+    assert hidden == {"withFlag": False, "without": True}
 
 
 def test_html_source_with_closing_code_tag_cannot_break_out_of_the_block() -> None:

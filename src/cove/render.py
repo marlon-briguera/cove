@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import shlex
 
 from cove.models import DivergenceItem, DriftItem, PlanResult
 
@@ -196,8 +197,12 @@ def _divergence_table(divergences: tuple[DivergenceItem, ...]) -> str:
     )
 
 
-def render_html(result: PlanResult) -> str:
-    """One self-contained HTML5 report; every dynamic value is HTML-escaped."""
+def render_html(result: PlanResult, lock_path: str | None = None) -> str:
+    """One self-contained HTML5 report; every dynamic value is HTML-escaped.
+
+    ``lock_path`` is the ``--lock`` the caller actually selected; it is
+    shell-quoted before escaping so the copyable commands replay verbatim.
+    """
     verdict_class = f"verdict-{result.verdict.lower()}"
     lock = result.lock_sha256 or "not recorded"
     demo_attr = "" if result.demo_mode else " hidden"
@@ -231,39 +236,44 @@ def render_html(result: PlanResult) -> str:
             else "<p>0 drift lines vs coverage.lock.</p>"
         )
 
-    apply_command = (
-        "cove apply --demo --lock fixtures/coverage.lock"
-        if result.demo_mode
-        else "cove apply --lock coverage.lock"
-    )
-    undo_command = (
-        "cove undo --lock fixtures/coverage.lock"
-        if result.demo_mode
-        else "cove undo --lock coverage.lock"
-    )
+    if lock_path is None:
+        lock_path = "fixtures/coverage.lock" if result.demo_mode else "coverage.lock"
+    mode = ["--demo"] if result.demo_mode else []
+    apply_command = shlex.join(["cove", "apply", *mode, "--lock", lock_path])
+    undo_command = shlex.join(["cove", "undo", "--lock", lock_path])
     repro = result.repro_command or "(no reproduction command recorded)"
-    commands = "\n  ".join(
-        (
+    blocks = [
+        _command_block(
+            "Reproduce this plan",
+            "cmd-repro",
+            repro,
+            "Run this from the repository root.",
+        ),
+        _command_block(
+            "Accept this harvest as the baseline",
+            "cmd-apply",
+            apply_command,
+            "Writes coverage.lock.bak first.",
+        ),
+        _command_block(
+            "Restore the previous baseline",
+            "cmd-undo",
+            undo_command,
+            "Copies coverage.lock.bak back.",
+        ),
+    ]
+    for index, summary in enumerate(result.files):
+        blocks.append(
             _command_block(
-                "Reproduce this plan",
-                "cmd-repro",
-                repro,
-                "Run this from the repository root.",
-            ),
-            _command_block(
-                "Accept this harvest as the baseline",
-                "cmd-apply",
-                apply_command,
-                "Writes coverage.lock.bak first.",
-            ),
-            _command_block(
-                "Restore the previous baseline",
-                "cmd-undo",
-                undo_command,
-                "Copies coverage.lock.bak back.",
-            ),
+                f"Plan only {summary.file}",
+                f"cmd-file-{index}",
+                shlex.join(
+                    ["cove", "plan", *mode, "--lock", lock_path, "--file", summary.file]
+                ),
+                "Narrows the drift diff to this file.",
+            )
         )
-    )
+    commands = "\n  ".join(blocks)
     summary = _escaped(
         f"{_coverage(result)} · {len(result.drifts)} drift items · Exit {result.exit_code}"
     )

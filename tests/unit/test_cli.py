@@ -1,7 +1,9 @@
 """Behaviour tests for the ``cove`` CLI: plan, apply, undo, serve and exit codes."""
 
+import errno
 import json
 import os
+import shlex
 import tempfile
 import threading
 import urllib.request
@@ -204,7 +206,8 @@ def test_apply_refuses_an_unstable_harvest(
 
     code = main(["apply", "--demo", "--lock", str(lock)])
 
-    assert code == 2
+    # UNSTABLE is a coverage verdict (1), not a usage error (2).
+    assert code == 1
     assert "UNSTABLE" in capsys.readouterr().err
     assert lock.read_bytes() == before
     assert not lock.with_name("coverage.lock.bak").exists()
@@ -218,7 +221,35 @@ def test_help_returns_zero() -> None:
     assert main(["--help"]) == 0
 
 
-def test_plan_writes_html_atomically_in_its_own_parent(
+def test_plan_rejects_html_that_would_overwrite_the_lockfile(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lock = _copy_lock(tmp_path)
+    before = lock.read_bytes()
+
+    code = main(["plan", "--demo", "--lock", str(lock), "--html", str(lock)])
+
+    assert code == 2
+    assert "lock" in capsys.readouterr().err.lower()
+    assert lock.read_bytes() == before
+    assert not lock.with_name("coverage.lock.bak").exists()
+
+
+def test_plan_rejects_html_that_resolves_to_the_lockfile_via_dotdot(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    lock = _copy_lock(tmp_path)
+    before = lock.read_bytes()
+    indirect = tmp_path / "nested" / ".." / "coverage.lock"
+
+    code = main(["plan", "--demo", "--lock", str(lock), "--html", str(indirect)])
+
+    assert code == 2
+    assert capsys.readouterr().err
+    assert lock.read_bytes() == before
+
+
+def test_plan_writes_html_atomically_in_repo_scratch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     staged: list[Path] = []
@@ -233,12 +264,102 @@ def test_plan_writes_html_atomically_in_its_own_parent(
     html = tmp_path / "nested" / "report.html"
     assert main(["plan", "--demo", "--lock", str(LOCK), "--html", str(html)]) == 1
 
-    # Staged beside the target (same filesystem -> atomic replace); never /tmp.
-    assert staged == [html.parent]
+    # Staged under the repo's .scratch/, never beside the report or in /tmp.
+    assert staged == [ROOT / ".scratch"]
     assert html.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
     assert list(html.parent.glob(".*.tmp")) == []
+    assert list((ROOT / ".scratch").glob(".*.tmp")) == []
     # mkstemp creates 0600; the report must keep ordinary umask permissions.
     assert html.stat().st_mode & 0o444 == 0o444
+
+
+def test_plan_html_write_exdev_exits_two_without_leaving_temp_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    html = tmp_path / "report.html"
+
+    def cross_device(src: object, dst: object, *args: object, **kwargs: object) -> None:
+        raise OSError(errno.EXDEV, "cross-device link")
+
+    monkeypatch.setattr(os, "replace", cross_device)
+
+    code = main(["plan", "--demo", "--lock", str(LOCK), "--html", str(html)])
+
+    assert code == 2
+    assert "cross-device" in capsys.readouterr().err
+    assert not html.exists()
+    assert list((ROOT / ".scratch").glob(".*.tmp")) == []
+
+
+def test_plan_repro_command_replays_the_effective_arguments(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    html = tmp_path / "report.html"
+    argv = [
+        "plan",
+        "--demo",
+        "--demo-unstable",
+        "--file",
+        "fixtures/hal qnx.c",
+        "--lock",
+        str(LOCK),
+        "--html",
+        str(html),
+    ]
+
+    assert main(argv) == 1
+    out = capsys.readouterr().out
+    repro = next(line.split("repro: ", 1)[1] for line in out.splitlines() if "repro: " in line)
+
+    assert repro.startswith("python3 -m cove ")
+    assert shlex.split(repro) == ["python3", "-m", "cove", *argv]
+    # Spaces are quoted, so replaying the line yields the same tokens.
+    assert "'fixtures/hal qnx.c'" in repro
+
+
+def test_plan_repro_of_an_unstable_run_replays_unstable(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert main(["plan", "--demo", "--demo-unstable", "--lock", str(LOCK)]) == 1
+    out = capsys.readouterr().out
+    repro = next(line.split("repro: ", 1)[1] for line in out.splitlines() if "repro: " in line)
+
+    assert "--demo-unstable" in shlex.split(repro)
+    assert "[UNSTABLE]" in out
+
+
+def test_plan_repro_fills_in_a_defaulted_lock_and_html(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    html = ROOT / ".scratch" / "defaulted.html"
+    monkeypatch.setattr("sys.argv", ["cove", "plan", "--demo", "--html", str(html)])
+
+    assert main() == 1
+    out = capsys.readouterr().out
+    repro = next(line.split("repro: ", 1)[1] for line in out.splitlines() if "repro: " in line)
+
+    assert shlex.split(repro) == [
+        "python3", "-m", "cove", "plan", "--demo", "--html", str(html),
+        "--lock", str(LOCK),
+    ]
+
+
+def test_plan_write_failure_announces_no_success_or_exit_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    html = tmp_path / "report.html"
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", boom)
+
+    code = main(["plan", "--demo", "--lock", str(LOCK), "--html", str(html)])
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "disk full" in captured.err
+    assert captured.out == ""
 
 
 def test_html_write_failure_leaves_no_partial_report(

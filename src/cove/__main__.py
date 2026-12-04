@@ -5,13 +5,20 @@ from __future__ import annotations
 import argparse
 import functools
 import os
+import shlex
 import sys
 import tempfile
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from cove.demo import load_demo_harvests
-from cove.models import PlanResult, apply_lockfile, load_lockfile, undo_lockfile
+from cove.models import (
+    PlanResult,
+    _staging_dir,
+    apply_lockfile,
+    load_lockfile,
+    undo_lockfile,
+)
 from cove.planner import reconcile
 from cove.render import render_cli, render_html
 
@@ -26,9 +33,12 @@ def _error(message: str) -> int:
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
-    """Temp file beside ``path`` (same filesystem), then one atomic replace."""
+    """Stage under the repo ``.scratch/``, then one atomic replace onto ``path``."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    # shortcut: a different filesystem for .scratch raises EXDEV and the CLI reports it; merge them if hit
+    fd, tmp = tempfile.mkstemp(
+        dir=_staging_dir(path), prefix=f".{path.name}.", suffix=".tmp"
+    )
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(text)
@@ -43,7 +53,10 @@ def _atomic_write_text(path: Path, text: str) -> None:
 
 
 def _demo_result(
-    lock_path: Path, unstable: bool, repro: str, file_filter: str | None = None
+    lock_path: Path,
+    unstable: bool,
+    repro: str,
+    file_filter: str | None = None,
 ) -> PlanResult:
     run1, run2 = load_demo_harvests(FIXTURES, unstable=unstable)
     return reconcile(
@@ -57,7 +70,17 @@ def _demo_result(
     )
 
 
-def _plan(args: argparse.Namespace) -> int:
+def _repro_command(args: argparse.Namespace, argv: list[str] | None) -> str:
+    """Replay the effective plan args (flags, filter, paths) exactly as given."""
+    tokens = ["plan", *(sys.argv[1:] if argv is None else argv[1:])]
+    # A replay must name the same lock and report even when the caller relied on defaults.
+    for flag, value in (("--lock", args.lock), ("--html", args.html)):
+        if not any(token == flag or token.startswith(f"{flag}=") for token in tokens):
+            tokens += [flag, value]
+    return shlex.join(["python3", "-m", "cove", *tokens])
+
+
+def _plan(args: argparse.Namespace, argv: list[str] | None = None) -> int:
     if args.ifs is not None:
         # Live mode must fail closed: never fall through to the cached demo.
         return _error(
@@ -68,19 +91,25 @@ def _plan(args: argparse.Namespace) -> int:
         return _error("plan needs --demo (cached QNX 8.0 fixture) or --ifs <path>")
 
     html_path = Path(args.html)
-    repro = f"python3 -m cove plan --demo --lock {args.lock} --html {html_path}"
+    lock_path = Path(args.lock)
+    if html_path.resolve() == lock_path.resolve() or (
+        args.file is not None
+        and html_path.resolve() == Path(args.file).resolve()
+    ):
+        return _error(f"--html {html_path} would overwrite a plan input; pick another path")
+
+    repro = _repro_command(args, argv)
     try:
-        result = _demo_result(
-            Path(args.lock), args.demo_unstable, repro, file_filter=args.file
-        )
+        result = _demo_result(lock_path, args.demo_unstable, repro, file_filter=args.file)
     except (OSError, ValueError) as error:
         return _error(f"cannot reconcile {args.lock}: {error}")
 
-    print(render_cli(result, report_path=str(html_path)), end="")
+    # Write first: a failed write must not print an HTML path or an Exit line.
     try:
-        _atomic_write_text(html_path, render_html(result))
+        _atomic_write_text(html_path, render_html(result, lock_path=args.lock))
     except OSError as error:
         return _error(f"cannot write HTML report {html_path}: {error}")
+    print(render_cli(result, report_path=str(html_path)), end="")
     return result.exit_code
 
 
@@ -105,7 +134,7 @@ def _apply(args: argparse.Namespace) -> int:
             "both harvests must match before the baseline moves.",
             file=sys.stderr,
         )
-        return 2
+        return result.exit_code
 
     try:
         backup = apply_lockfile(run1, lock_path)
@@ -203,10 +232,13 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """Run one command; 0 PASS, 1 DRIFT/UNSTABLE, 2 usage or environment error."""
+    raw = sys.argv[1:] if argv is None else list(argv)
     try:
-        args = _parser().parse_args(argv)
+        args = _parser().parse_args(raw)
     except _UsageExit as stop:
         return stop.status
+    if args.handler is _plan:
+        return _plan(args, raw)
     return args.handler(args)
 
 
