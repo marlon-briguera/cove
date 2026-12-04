@@ -394,7 +394,7 @@ def test_teardown_selector_failure_still_closes_the_serial_pipe(
         run_qemu_harvest(ifs, qemu=qemu, timeout=5)
 
     assert excinfo.value.errno == errno.EMFILE
-    assert seen["proc"].poll() is not None
+    assert seen["proc"].returncode is not None
     assert seen["proc"].stdout is not None and seen["proc"].stdout.closed
 
 
