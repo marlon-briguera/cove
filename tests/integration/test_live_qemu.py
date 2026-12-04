@@ -319,6 +319,7 @@ class _TbodyRows(HTMLParser):
         self._tbody = 0
         self._row: list[str] | None = None
         self._cell: list[str] | None = None
+        self._cell_tag: str | None = None
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         if tag == "table":
@@ -337,6 +338,7 @@ class _TbodyRows(HTMLParser):
         elif tag in ("td", "th") and self._row is not None:
             assert self._cell is None, "nested cell before </td>"
             self._cell = []
+            self._cell_tag = tag
 
     def handle_data(self, data: str) -> None:
         if self._cell is not None:
@@ -356,8 +358,14 @@ class _TbodyRows(HTMLParser):
                 assert self._row is not None and self._cell is not None, (
                     "stray cell close"
                 )
+                # A mismatched close would let one row's cells become another's.
+                if tag != self._cell_tag:
+                    raise ValueError(
+                        f"</{tag}> closes a <{self._cell_tag}> cell"
+                    )
                 self._row.append("".join(self._cell).strip())
                 self._cell = None
+                self._cell_tag = None
             else:
                 assert self._cell is None, "cell outside <tbody>"
         elif tag == "tr" and self._rows is not None and self._tbody:

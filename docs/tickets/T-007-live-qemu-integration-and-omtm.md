@@ -71,3 +71,24 @@ $ HOME=/home/pancho make check-full
 ```
 
 `/tmp` listing unchanged before/after; no `.scratch/live-qemu-*` dirs left behind.
+
+## Round 4 — Sol 6.2 CHANGES_REQUESTED (581ac87), all four fixed
+
+| # | Finding | Fix |
+| :-- | :--- | :--- |
+| 1 | `..` was collapsed before the symlink check, so `<symlink>/../guard-probe` escaped | `build_ifs.sh` now rejects any raw `..` segment (`".." in scratch.parts`) before `normpath`/`resolve`, so no resolved form of such a path is trusted. Regression test: symlinked component plus `/../guard-probe`. |
+| 2 | HTML cell close tags were not matched to their open tags | `_TbodyRows` records each cell's opening tag and raises `ValueError` when `</td>`/`</th>` does not match. Regression tests cover bad closes in both the DRIFT and UNSTABLE tables. |
+| 3 | `_default_sdp()` stripped `QNX_SDP`, silently mapping `'/sdk '` onto `'/sdk'` | `strip()` now only detects empty/whitespace-only values (`None`); the path is built from the raw value. Unit test for a trailing-space `QNX_SDP`. |
+| 4 | Installed-SDK smoke test passed no `sdp`, so it skipped the `QNX_SDP` skip condition | `test_real_ntox86_64_gcov_is_discoverable` passes `sdp=symbolizer.QNX_SDP`. |
+
+### Verification (Round 4)
+```
+$ make check-fast
+301 passed in 15.24s
+
+$ HOME=/home/pancho make check-full
+301 passed in 15.33s
+9 passed in 32.98s
+```
+
+`/tmp` listing unchanged before/after; no `.scratch/live-qemu-*` dirs left behind.

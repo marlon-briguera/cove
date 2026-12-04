@@ -91,6 +91,40 @@ def test_an_unstable_report_must_have_exactly_one_divergence_table() -> None:
         live._html_divergence_entries("<table><caption>Dual-harvest divergence</caption><tbody></tbody></table>" * 2)
 
 
+@pytest.mark.parametrize(
+    "row",
+    [
+        pytest.param(GOOD_DRIFT.replace("</td>", "</th>", 1), id="td-closed-by-th"),
+        pytest.param(
+            GOOD_DRIFT.replace("<td>-</td>", "<th>-</td>"), id="th-closed-by-td"
+        ),
+    ],
+)
+def test_a_mismatched_cell_tag_in_a_drift_row_raises(row: str) -> None:
+    with pytest.raises(ValueError, match="closes a"):
+        live._html_drift_rows(_drift(row))
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        pytest.param(
+            "<tr><td><code>fixtures/hal_qnx.c:42</code></th>"
+            "<td>run 1: 1 hit</td><td>run 2: 2 hits</td></tr>",
+            id="td-closed-by-th",
+        ),
+        pytest.param(
+            "<tr><th><code>fixtures/hal_qnx.c:42</code></td>"
+            "<td>run 1: 1 hit</td><td>run 2: 2 hits</td></tr>",
+            id="th-closed-by-td",
+        ),
+    ],
+)
+def test_a_mismatched_cell_tag_in_a_divergence_row_raises(row: str) -> None:
+    with pytest.raises(ValueError, match="closes a"):
+        live._html_divergence_entries(_divergence(row))
+
+
 def test_cli_candidates_are_every_diff_line_and_must_be_divergences() -> None:
     assert live._cli_divergence_entries(
         "[UNSTABLE]\n  ! fixtures/hal_qnx.c:57  run1=0, run2=1\n"

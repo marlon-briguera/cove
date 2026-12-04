@@ -52,6 +52,23 @@ def test_scratch_outside_the_checkout_scratch_is_refused(tmp_path: Path) -> None
     assert not outside.exists(), "refused dir was created"
 
 
+def test_a_symlink_then_dotdot_is_refused(tmp_path: Path) -> None:
+    # '<symlink>/../guard-probe' lexically collapses into .scratch, so only a
+    # raw-'..' rejection stops it; the resolved path must never be consulted.
+    scratch = Path(tempfile.mkdtemp(dir=ROOT / ".scratch", prefix="guard-"))
+    try:
+        (scratch / "real").mkdir()
+        (scratch / "link").symlink_to(scratch / "real", target_is_directory=True)
+
+        result = _run(tmp_path, COVE_SCRATCH_DIR=str(scratch / "link" / ".." / "guard-probe"))
+
+        assert result.returncode == 1, result.stderr
+        assert ".." in result.stderr, result.stderr
+        assert not (scratch / "guard-probe").exists(), "dir past '..' was created"
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
 def test_symlinked_scratch_component_is_refused(tmp_path: Path) -> None:
     scratch = Path(tempfile.mkdtemp(dir=ROOT / ".scratch", prefix="guard-"))
     try:

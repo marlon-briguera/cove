@@ -912,7 +912,7 @@ def test_unknown_mode_is_rejected(tmp_path: Path) -> None:
     reason="QNX SDP host tools not installed",
 )
 def test_real_ntox86_64_gcov_is_discoverable() -> None:
-    found = symbolizer.find_tool("ntox86_64-gcov")
+    found = symbolizer.find_tool("ntox86_64-gcov", sdp=symbolizer.QNX_SDP)
 
     assert found is not None
     assert Path(found).name == "ntox86_64-gcov"
@@ -935,6 +935,24 @@ def test_find_tool_honours_qnx_sdp_when_sdp_is_not_passed(
 
     assert symbolizer.find_tool("ntox86_64-gcov") == str(tool.resolve())
     assert symbolizer.find_tool("ntox86_64-addr2line") is None
+
+
+def test_find_tool_a_trailing_space_qnx_sdp_is_not_the_real_sdk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The raw value is used as the path, so '/sdk ' is not silently '/sdk'.
+    sdk = tmp_path / "fake-sdk"
+    tool = sdk / "host" / "linux" / "x86_64" / "usr" / "bin" / "ntox86_64-gcov"
+    tool.parent.mkdir(parents=True)
+    tool.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    tool.chmod(0o755)
+    empty = tmp_path / "empty-path"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+    monkeypatch.setenv("QNX_SDP", f"{sdk} ")
+
+    assert symbolizer._default_sdp() == Path(f"{sdk} ")
+    assert symbolizer.find_tool("ntox86_64-gcov") is None
 
 
 def test_find_tool_a_blank_qnx_sdp_is_not_the_default(

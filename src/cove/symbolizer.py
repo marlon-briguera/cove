@@ -46,8 +46,9 @@ def _default_sdp() -> Path | None:
     value = os.environ.get("QNX_SDP")
     if value is None:
         return QNX_SDP
-    text = value.strip()
-    return Path(text) if text else None
+    # strip() only decides whether the value is blank; the path keeps the raw
+    # text so 'QNX_SDP=/sdk ' cannot silently match '/sdk'.
+    return Path(value) if value.strip() else None
 
 
 def find_tool(name: str, *, sdp: Path | None = None) -> str | None:

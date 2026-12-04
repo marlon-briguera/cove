@@ -42,6 +42,11 @@ def fail(message: str) -> None:
 
 if not scratch.is_absolute():
     fail(f"{scratch} is not absolute")
+# Refuse '..' outright, before normpath collapses it: a symlinked component
+# followed by '/..' lexically leaves the tree even though the link is not
+# followed, so no resolved form of such a path is trustworthy.
+if ".." in scratch.parts:
+    fail(f"{scratch} contains a '..' segment")
 # Lexical first: '..' is collapsed without following links, so every component
 # below .scratch can be checked for being a symlink in its own right.
 lexical = Path(os.path.normpath(scratch))
