@@ -286,6 +286,18 @@ qnx_call();
     assert scan_executable_lines(source) == {4}
 
 
+def test_prototype_split_after_single_identifier_return_type() -> None:
+    source = """\
+#ifdef __QNX__
+int
+helper(void);
+qnx_call();
+#endif
+"""
+    assert scan_qnx_only_lines(source) == {4}
+    assert scan_executable_lines(source) == {4}
+
+
 def test_elif_after_exhaustive_branches_is_unreachable() -> None:
     source = """\
 #if defined(A)

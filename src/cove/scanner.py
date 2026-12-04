@@ -30,7 +30,7 @@ _PROTOTYPE_START = re.compile(
 # A prototype may break after its return type: `static int` / `helper(void);`.
 _TYPE_FRAGMENT = re.compile(
     r"^(?!(?:return|if|else|for|while|do|switch|case|goto|sizeof|break|continue)\b)"
-    r"(?:[A-Za-z_]\w*[\s*]+)+[A-Za-z_]\w*[\s*]*$"
+    r"(?:[A-Za-z_]\w*[\s*]+)*[A-Za-z_]\w*[\s*]*$"
 )
 # How many physical lines a single prototype may run on.
 _PROTOTYPE_LOOKAHEAD = 8
