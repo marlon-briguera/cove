@@ -4,7 +4,7 @@ Plan: [2026-12-04-cove-mvp.md](../superpowers/plans/2026-12-04-cove-mvp.md) | Sp
 
 | ID | Ticket | Blocked By | Worktree / Branch | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| **T-001** | [Models, Sorted Lockfile I/O & apply/undo](T-001-models-and-lockfile.md) | — | `.worktrees/wt-t001-models-lockfile` (`wt/t001-models-lockfile`) | `ready-for-agent` |
+| **T-001** | [Models, Sorted Lockfile I/O & apply/undo](T-001-models-and-lockfile.md) | — | *(merged & cleaned)* | `done` |
 | **T-002** | [C Preprocessor Scanner & Framed Transport Parser](T-002-preprocessor-and-frame-parser.md) | — | `.worktrees/wt-t002-scanner-framing` (`wt/t002-scanner-framing`) | `ready-for-agent` |
 | **T-003** | [Dual-Harvest Reconciler, Seeded Fixture & ?demo=1 Bundle](T-003-reconciler-and-demo-fixtures.md) | T-001, T-002 | `.worktrees/wt-t003-reconciler-demo` (`wt/t003-reconciler-demo`) | `blocked` |
 | **T-004** | [CLI Entrypoint, Terraform Diff & Escaped HTML Skeleton](T-004-cli-and-renderer-skeleton.md) | T-003 | `.worktrees/wt-t004-cli-renderer` (`wt/t004-cli-renderer`) | `blocked` |
