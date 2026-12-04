@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import errno
 import inspect
 import json
 import os
@@ -1127,7 +1128,13 @@ def test_serial_teardown_drains_with_fds_above_selects_limit(
     held: list[int] = []
     try:
         while True:
-            fd = os.open(os.devnull, os.O_RDONLY)
+            try:
+                fd = os.open(os.devnull, os.O_RDONLY)
+            except OSError as error:
+                # A low RLIMIT_NOFILE (commonly 1024) legitimately caps the test.
+                if error.errno in (errno.EMFILE, errno.ENFILE):
+                    pytest.skip("RLIMIT_NOFILE is too low to raise an FD above FD_SETSIZE")
+                raise
             held.append(fd)
             if fd > 1100:
                 break
@@ -1223,6 +1230,29 @@ def test_qemu_path_absolutizes_a_relative_path_entry(
     assert runner._qemu_path("qemu-system-x86_64", "bin") == str(binary.resolve())
     monkeypatch.setenv("PATH", f"bin{os.pathsep}{os.environ['PATH']}")
     assert runner._qemu_path(None, None) == str(binary.resolve())
+
+
+def test_qemu_path_preserves_symlink_traversal_in_a_relative_path_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # bin is a symlink to sdk/bin, so 'bin/..' means sdk/, not the checkout root:
+    # lexical collapsing (abspath) would look for a qemu that does not exist.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    sdk = tmp_path / "sdk"
+    (sdk / "bin").mkdir(parents=True)
+    binary = sdk / "qemu-system-x86_64"
+    binary.write_bytes(b"#!/bin/sh\n")
+    binary.chmod(0o755)
+    (repo / "bin").symlink_to(sdk / "bin", target_is_directory=True)
+    monkeypatch.chdir(repo)
+
+    # Both the bare-name and explicit-override lookups go through shutil.which.
+    for qemu in (None, "qemu-system-x86_64"):
+        found = runner._qemu_path(qemu, "bin/..")
+
+        assert Path(found).is_file(), found
+        assert os.path.realpath(found) == os.path.realpath(binary)
 
 
 def test_spawn_with_a_relative_search_path_survives_cwd_scratch(

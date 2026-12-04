@@ -44,10 +44,12 @@ def find_tool(name: str, *, sdp: Path = QNX_SDP) -> str | None:
     """
     found = shutil.which(name)
     if found is not None:
-        return os.path.abspath(found)
+        # absolute(), not abspath(): abspath lexically collapses 'bin/..' even
+        # when 'bin' is a symlink, which would miss the real tool.
+        return str(Path(found).absolute())
     for candidate in sorted(sdp.glob("/".join(_HOST_GLOB) + f"/{name}")):
         if candidate.is_file():
-            return os.path.abspath(candidate)
+            return str(Path(candidate).absolute())
     return None
 
 
@@ -58,11 +60,17 @@ def _tool(name: str, override: str | Path | None) -> str:
         # caller's cwd here. A bare name is a PATH lookup, made absolute.
         text = os.fspath(override)
         if os.sep in text:
-            return os.path.abspath(text)
+            return str(Path(text).absolute())
         found = shutil.which(text)
-        if found is not None:
-            return os.path.abspath(found)
-        return text  # let execvp report the missing tool
+        if found is None:
+            # Fail closed: a relative PATH entry such as '../bin' could resolve
+            # from .scratch/ instead of the caller's cwd, so never hand a bare
+            # name to the child.
+            raise RunnerError(
+                "ERR_TOOL_NOT_FOUND",
+                f"{text} not found on the caller's PATH",
+            )
+        return str(Path(found).absolute())
     found = find_tool(name)
     if found is None:
         raise ValueError(

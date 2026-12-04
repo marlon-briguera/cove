@@ -71,7 +71,9 @@ def _qemu_path(qemu: str | None, search_path: str | None) -> str:
         found = shutil.which(os.fspath(qemu), path=search_path)
         if found is None:
             raise ValueError(f"qemu-system-x86_64 not found: {qemu}")
-        return os.path.abspath(found)
+        # absolute(), not abspath(): abspath collapses 'bin/..' lexically, which
+        # breaks symlink traversal (bin -> libexec, so bin/../x is libexec's sibling).
+        return str(Path(found).absolute())
     if qemu is not None:
         if not Path(qemu).is_file():
             raise ValueError(f"qemu-system-x86_64 not found: {qemu}")
@@ -79,7 +81,7 @@ def _qemu_path(qemu: str | None, search_path: str | None) -> str:
     found = shutil.which("qemu-system-x86_64", path=search_path)
     if found is None:
         raise ValueError("qemu-system-x86_64 not found on PATH")
-    return os.path.abspath(found)
+    return str(Path(found).absolute())
 
 
 def _argv(qemu: str, ifs: Path, *, net: bool = False) -> list[str]:

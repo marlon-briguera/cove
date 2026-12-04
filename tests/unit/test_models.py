@@ -467,6 +467,24 @@ def test_staging_dir_for_repo_root_lockfile_uses_repo_scratch(tmp_path):
     assert staging.is_dir()
 
 
+def test_staging_dir_finds_the_checkout_from_a_subdirectory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # `cove plan --ifs cove-x86_64.ifs` run from inside build/ must find the
+    # checkout above it, not report "no git checkout above it".
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    build = repo / "build"
+    build.mkdir()
+    (build / "cove-x86_64.ifs").write_bytes(b"ifs")
+    monkeypatch.chdir(build)
+
+    staging = _staging_dir(Path("cove-x86_64.ifs"), require_repo=True)
+
+    assert staging == (repo / ".scratch").resolve()
+    assert staging.is_dir()
+
+
 def test_save_in_repo_root_leaves_no_temp_file_in_root(tmp_path):
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)

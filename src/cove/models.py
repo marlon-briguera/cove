@@ -98,8 +98,13 @@ def sha256_file(path: Path) -> str:
 
 
 def _repo_root(path: Path) -> Path | None:
-    """The checkout root owning ``path``: nearest ancestor with a ``.git``."""
-    parent = path.parent
+    """The checkout root owning ``path``: nearest ancestor with a ``.git``.
+
+    ``path`` is made absolute first so a caller-relative ``--ifs
+    cove-x86_64.ifs`` resolves against the caller's cwd, not the process's
+    idea of ``.``; invoking from ``build/`` then still finds the checkout above.
+    """
+    parent = path.absolute().parent
     for candidate in (parent, *parent.parents):
         if (candidate / ".git").exists():
             return candidate

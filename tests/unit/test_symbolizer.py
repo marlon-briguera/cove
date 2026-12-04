@@ -355,6 +355,66 @@ def test_bare_override_resolves_through_a_relative_path_entry(
     assert harvest.lines == {"fixtures/hal.c": {3: 1, 9: 1}}
 
 
+def test_tool_lookup_preserves_symlink_traversal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # bin is a symlink to sdk/bin, so 'bin/..' means sdk/, not the checkout
+    # root: lexical collapsing (abspath) would miss the tool that is there.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    sdk = tmp_path / "sdk"
+    (sdk / "bin").mkdir(parents=True)
+    tool = _tool(sdk, "ntox86_64-gcov", "exit 0\n")
+    (repo / "bin").symlink_to(sdk / "bin", target_is_directory=True)
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("PATH", "bin/..")
+
+    for found in (
+        symbolizer.find_tool("ntox86_64-gcov", sdp=tmp_path / "no-sdp"),
+        symbolizer._tool("ntox86_64-gcov", None),
+    ):
+        assert found is not None
+        assert Path(found).is_file(), found
+        assert os.path.realpath(found) == os.path.realpath(tool)
+
+    # An explicit relative path with a separator keeps the same traversal.
+    found = symbolizer._tool("ntox86_64-gcov", "bin/../ntox86_64-gcov")
+
+    assert Path(found).is_file(), found
+    assert os.path.realpath(found) == os.path.realpath(tool)
+
+
+def test_a_bare_override_missing_on_the_caller_path_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # PATH='../bin' resolves from .scratch/, not the caller: the child would
+    # silently run a different tool. The lookup must fail before the spawn.
+    repo = _repo(tmp_path)
+    (repo / ".scratch" / "bin").mkdir(parents=True)
+    _tool(repo / ".scratch" / "bin", "fake-addr2line", "exit 0\n")
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("PATH", f"../bin{os.pathsep}{os.environ['PATH']}")
+
+    with pytest.raises(RunnerError) as excinfo:
+        symbolizer._tool("ntox86_64-addr2line", "fake-addr2line")
+
+    assert excinfo.value.code == "ERR_TOOL_NOT_FOUND"
+    assert "fake-addr2line" in str(excinfo.value)
+
+    # End to end, the bare override is refused before any child spawn, so the
+    # .scratch/bin impostor can never run.
+    gcno = repo / "fixtures" / "hal.gcno"
+    gcno.write_bytes(_gcno_bytes(repo / "qnx_agent"))
+
+    with pytest.raises(RunnerError) as excinfo:
+        symbolize_frame(
+            _frame(), mode="gcov", gcno=gcno, source_root=repo, gcov="fake-addr2line"
+        )
+
+    assert excinfo.value.code == "ERR_TOOL_NOT_FOUND"
+    assert not (repo / ".scratch" / "bin" / "tool.cwd").exists()
+
+
 def test_staging_rejects_a_scratch_dir_outside_the_repo(tmp_path: Path) -> None:
     target = _repo(tmp_path)
     gcno = target / "fixtures" / "hal.gcno"
@@ -512,6 +572,9 @@ def test_gcov_timeout_is_a_runner_error(tmp_path: Path, monkeypatch: pytest.Monk
     target = _repo(tmp_path)
     gcno = target / "fixtures" / "hal.gcno"
     gcno.write_bytes(_gcno_bytes(target / "qnx_agent"))
+    # A real path, not a bare name: a bare name must resolve on the caller's
+    # PATH before the spawn, and this test wants to reach the timeout.
+    gcov = _tool(tmp_path, "ntox86_64-gcov", "exit 0\n")
 
     def hang(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
         raise subprocess.TimeoutExpired(cmd="ntox86_64-gcov", timeout=60)
@@ -520,7 +583,7 @@ def test_gcov_timeout_is_a_runner_error(tmp_path: Path, monkeypatch: pytest.Monk
 
     with pytest.raises(RunnerError) as excinfo:
         symbolize_frame(
-            _frame(), mode="gcov", gcno=gcno, source_root=target, gcov="ntox86_64-gcov"
+            _frame(), mode="gcov", gcno=gcno, source_root=target, gcov=gcov
         )
 
     assert "timeout" in str(excinfo.value).lower()
@@ -682,6 +745,9 @@ def test_pc_addr2line_timeout_is_a_runner_error(
     target.mkdir()
     elf = tmp_path / "hal.elf"
     elf.write_bytes(b"\x7fELF")
+    # A real path, not a bare name: a bare name must resolve on the caller's
+    # PATH before the spawn, and this test wants to reach the timeout.
+    addr2line = _tool(tmp_path, "ntox86_64-addr2line", "exit 0\n")
 
     def hang(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
         raise subprocess.TimeoutExpired(cmd="ntox86_64-addr2line", timeout=60)
@@ -694,7 +760,7 @@ def test_pc_addr2line_timeout_is_a_runner_error(
             mode="pc",
             elf=elf,
             source_root=target,
-            addr2line="ntox86_64-addr2line",
+            addr2line=addr2line,
         )
 
     assert "timeout" in str(excinfo.value).lower()
