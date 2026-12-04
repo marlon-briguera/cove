@@ -13,4 +13,4 @@
 2. **Completed Since Last Handoff** (with verification command outputs)
 3. **Current State & Active Worktrees** (cross-checked with `agent_memory/fleet_status.md`)
 4. **Open Decisions / Blockers / Next Exact Step**
-5. **New Pitfalls Logged** (references to `agent_memory/pitfalls.jsonl` if any)
+5. **New Pitfalls Logged** (references to `agent_memory/pitfalls.md` if any)

@@ -1,7 +1,7 @@
 # Cove Design Specification — Locked Real-Time Coverage Plans for QNX 8.0
 
 - **Date:** 2026-12-04
-- **Status:** Draft awaiting Gate 2 approval
+- **Status:** Approved (Gate 2)
 - **Product / CLI Name:** `cove` (`python3 -m cove` / `cove`)
 - **Hackathon Context:** QNX Global Hackathon (`SOL-04`, deadline `2026-12-15T19:00:00Z`, 18.0h build cap, 6.0h artifact reserve)
 
@@ -37,7 +37,7 @@ When a team edits code inside a `#ifdef __QNX__` block and runs Linux `gcov` in 
 ### Standing Infrastructure & Format Guardrails
 - **Never touch existing Docker containers or KVM/libvirt VMs.** Cove spawns only its own ephemeral `qemu-system-x86_64 -nographic -no-reboot` processes with hard timeouts.
 - Write all temporary files strictly under `.scratch/` (never `/tmp`).
-- Use Markdown (`.md`) for all human/AI-authored artifacts (tickets, specs, plans, handoffs, ADRs). Use JSON/JSONL only for machine-parsed artifacts (`coverage.lock`, harvest fixtures, `agent_memory/pitfalls.jsonl`).
+- Use Markdown (`.md`) for all human/AI-authored artifacts (tickets, specs, plans, handoffs, pitfalls, ADRs). Use JSON only for machine-parsed artifacts (`coverage.lock`, harvest fixtures).
 
 ---
 

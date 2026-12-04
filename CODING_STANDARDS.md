@@ -3,7 +3,7 @@
 ## 1. General Engineering Rules
 - **Strict TDD:** Every behavior change starts with a failing test (`tests/unit/` or `tests/integration/`), then minimal passing code, then refactor. Reject tautological tests (tests that mock away the logic under test or assert only mock call counts).
 - **Small, Deep Modules:** Keep each file focused on one responsibility with explicit typed interfaces (`dataclass` / `TypedDict` / `enum.StrEnum`).
-- **Format Discipline:** Use Markdown (`.md`) for all human/AI-authored artifacts (tickets, handoffs, specs, plans, ADRs, protocols). Use JSON/JSONL strictly for machine-consumed data (`pitfalls.jsonl`, `coverage.lock`, harvest JSON fixtures).
+- **Format Discipline:** Use Markdown (`.md`) for all human/AI-authored artifacts (tickets, handoffs, pitfalls, specs, plans, ADRs, protocols). Use JSON strictly for machine-consumed data (`coverage.lock`, harvest JSON fixtures).
 - **Zero Side Effects on Host Infra:** Never inspect, start, stop, or modify existing Docker containers or KVM/libvirt VMs. Cove QEMU runs must spawn only ephemeral `qemu-system-x86_64` processes with explicit timeouts and clean termination.
 - **Scratch Discipline:** Place temporary scratch files only inside `.scratch/` (gitignored). Never write temporary files to `/tmp`.
 

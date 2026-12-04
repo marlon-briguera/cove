@@ -1,11 +1,11 @@
 # Fleet Status
 
-Updated: 2026-12-04 09:25 PHT
+Updated: 2026-12-04 10:33 PHT
 
 ## Phase
-- **Current Gate:** Step 3 (Scaffold Repo) -> transitioning to **Gate 2 (Superpowers Brainstorming & Spec)**
+- **Current Gate:** Gate 2 Approved -> awaiting **Gate 3 (Standalone HTML Mockup by Claude Opus 5.5 + Astra 6.2)**
 - **Locked Product/CLI Name:** `cove`
-- **Hard Boundaries:** Markdown-first for human/AI docs; zero touches to existing Docker containers or KVM VMs.
+- **Hard Boundaries:** Markdown-first for human/AI docs (`pitfalls.md`); zero touches to existing Docker containers or KVM VMs.
 
 ## Active Worktrees & Tickets
 | Ticket | Worktree / Branch | Owner | State | Reviewer Verdict | Notes |
