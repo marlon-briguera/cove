@@ -1,0 +1,33 @@
+# Local workspace & agent scratch
+.scratch/
+.worktrees/
+.env
+.env.local
+CLAUDE.local.md
+
+# Build & report outputs
+build/
+out/
+*.ifs
+*.o
+*.elf
+*.gcno
+*.gcda
+*.gcov
+
+# QNX license & secret hygiene
+*.lic
+*.license
+*qnx*license*
+*.pem
+*.key
+
+# Python & tooling caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+venv/
