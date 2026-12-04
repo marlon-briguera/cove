@@ -131,7 +131,9 @@ def _boot_until(built_ifs: Path, stop: str,
                     f"{stop!r} not seen within {deadline_s}s; guest hung.\n"
                     f"serial so far:\n{_tail(chunks)}"
                 )
-            if not sel.select(deadline - now):
+            # After the stop marker, never wait past the grace window.
+            active_deadline = grace_deadline if grace_deadline is not None else deadline
+            if not sel.select(active_deadline - now):
                 if grace_deadline is not None:
                     break  # quiet grace window: no second frame
                 raise AssertionError(

@@ -30,7 +30,9 @@ mkdir -p build .scratch/tmp
 # named with glibc tmpnam(), which always returns /tmp. Bind .scratch/tmp over
 # /tmp in a private mount namespace so nothing escapes scratch either way.
 export TMPDIR="$ROOT/.scratch/tmp"
-if [ -z "${COVE_TMP_ISOLATED:-}" ]; then
+# The env var is a hint, not proof: a caller may have exported it without ever
+# entering a namespace. Compare device:inode so /tmp must really BE $TMPDIR.
+if [ "$(stat -c '%d:%i' /tmp)" != "$(stat -c '%d:%i' "$TMPDIR")" ]; then
     if ! command -v unshare >/dev/null 2>&1 ||
        ! unshare --user --map-root-user --mount true 2>/dev/null; then
         echo "build_ifs.sh: cannot create a private mount namespace to bind" \
