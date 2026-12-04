@@ -19,7 +19,7 @@ import tempfile
 from pathlib import Path
 
 from cove.framing import FramePayload
-from cove.models import Harvest, _repo_root, _staging_dir, sha256_file
+from cove.models import Harvest, _repo_root, sha256_file
 from cove.runner import RunnerError
 
 QNX_SDP = Path("/home/pancho/qnx800")
@@ -98,25 +98,72 @@ def _gcno_comp_dir(gcno: Path) -> Path | None:
     return None
 
 
+def _scratch_dir(target: Path, scratch: Path | None = None) -> Path:
+    """The checkout's validated ``.scratch/``, or a validated dir strictly inside it.
+
+    Live staging must never leave the checkout: a symlinked ``.scratch`` or an
+    override such as ``checkout/build`` would move temp files out of it. This
+    deliberately does not probe the host temp dir: no external write is needed
+    to know the checkout's own scratch is the right place.
+    """
+    # ``target`` is normally the checkout root itself; only fall back to an
+    # ancestor search when it is a nested path inside the checkout.
+    checkout = target if (target / ".git").exists() else _repo_root(target)
+    if checkout is None:
+        raise ValueError(
+            f"cannot stage {target}: no git checkout above it, refusing to "
+            "write temp files beside an external path"
+        )
+    checkout = checkout.resolve()
+    root = checkout / ".scratch"
+    if root.is_symlink():
+        raise ValueError(f"staging dir {root} is a symlink outside {checkout}")
+    root.mkdir(parents=True, exist_ok=True)
+    if root.resolve() != root:  # pragma: no cover - a parent symlink raced in
+        raise ValueError(f"staging dir {root} resolves outside {checkout}")
+    if scratch is None:
+        return root
+    candidate = Path(scratch)
+    if candidate.is_symlink():
+        raise ValueError(f"scratch dir {candidate} is a symlink outside {root}")
+    resolved = candidate.resolve()
+    if resolved == root or not resolved.is_relative_to(root):
+        raise ValueError(
+            f"scratch dir {candidate} is outside the checkout's .scratch/ ({root})"
+        )
+    resolved.mkdir(parents=True, exist_ok=True)
+    return resolved
+
+
 def _repo_relative(
     path: str, source_root: Path, comp_dir: Path | None = None
 ) -> str | None:
     """Resolve a compiler/addr2line recorded path inside ``source_root``, or None.
 
     A recorded path is only trustworthy once it resolves (through any symlinks)
-    inside the repo and names an existing file. A relative path is tried against
-    the recorded compilation directory first, then the repo root; there is no
-    basename fallback, because guessing would remap an external path onto an
-    unrelated repo file.
+    inside the repo and names an existing file. A relative path is resolved
+    against the recorded compilation directory when there is one, and only when
+    that candidate stays inside the repo is a missing file retried at the repo
+    root (gcov prints ``Source:`` relative to its own staging cwd). A comp_dir
+    escape is rejected outright, never remapped onto a same-named repo file.
+    There is no basename fallback, because guessing would remap an external
+    path onto an unrelated repo file.
     """
     cleaned = path.strip()
     if not cleaned:
         return None
     root = source_root.resolve()
     recorded = Path(cleaned)
-    bases = (None,) if recorded.is_absolute() else (comp_dir, root)
-    for base in bases:
-        candidate = recorded if base is None else base / recorded
+    if recorded.is_absolute():
+        candidates = (recorded,)
+    elif comp_dir is None:
+        candidates = (root / recorded,)
+    else:
+        primary = comp_dir / recorded
+        if not primary.resolve().is_relative_to(root):
+            return None  # comp_dir is authoritative; do not fall back
+        candidates = (primary, root / recorded)
+    for candidate in candidates:
         try:
             resolved = candidate.resolve(strict=True)
         except (OSError, RuntimeError):  # missing, symlink loop, escaping link
@@ -275,6 +322,7 @@ def _pc_harvest(
     elf: Path,
     source_root: Path,
     addr2line: str,
+    cwd: Path,
 ) -> Harvest:
     size = 8
     if not frame.payload or len(frame.payload) % size:
@@ -288,7 +336,7 @@ def _pc_harvest(
     ]
     result = _run_tool(
         [addr2line, "-f", "-C", "-e", str(elf), *(f"0x{pc:x}" for pc in pcs)],
-        cwd=Path.cwd(),
+        cwd=cwd,
         tool=addr2line,
     )
     if result.returncode != 0:
@@ -304,7 +352,9 @@ def _pc_harvest(
     output = result.stdout.split("\n")
     if output and output[-1] == "":
         output.pop()  # the trailing newline is not an answer for a PC
-    if len(output) < 2 * len(pcs):
+    if len(output) != 2 * len(pcs):
+        # Excess pairs are as untrustworthy as missing ones: a tool that answers
+        # more PCs than were sent is not answering this harvest.
         raise RunnerError(
             "ERR_ADDR2LINE",
             f"{addr2line} returned {len(output)} lines for {len(pcs)} PCs "
@@ -365,22 +415,9 @@ def symbolize_frame(
         notes = Path(gcno)
         if not notes.is_file():
             raise ValueError(f"gcno notes not found: {notes}")
-        # Stage inside the checkout's .scratch/, never next to the caller's
-        # (possibly external) --ifs and never in the host temp dir.
-        checkout = _repo_root(notes)
-        if checkout is None:
-            raise ValueError(
-                f"cannot stage {notes}: no git checkout above it, refusing to "
-                "write temp files beside an external path"
-            )
-        checkout = checkout.resolve()
-        base = Path(scratch) if scratch is not None else _staging_dir(notes)
-        resolved = base.resolve()
-        if not resolved.is_relative_to(checkout) or resolved == checkout:
-            raise ValueError(
-                f"scratch dir {base} is outside the checkout's .scratch/ ({checkout})"
-            )
-        base.mkdir(parents=True, exist_ok=True)
+        # Stage inside the checkout's validated .scratch/, never next to an
+        # external path and never in the host temp dir.
+        base = _scratch_dir(root, scratch)
         stage = Path(tempfile.mkdtemp(prefix="gcov-", dir=base))
         try:
             return _gcov_harvest(frame, notes, root, _tool("ntox86_64-gcov", gcov), stage)
@@ -393,6 +430,12 @@ def symbolize_frame(
         binary = Path(elf)
         if not binary.is_file():
             raise ValueError(f"ELF binary not found: {binary}")
-        return _pc_harvest(frame, binary, root, _tool("ntox86_64-addr2line", addr2line))
+        return _pc_harvest(
+            frame,
+            binary.resolve(),
+            root,
+            _tool("ntox86_64-addr2line", addr2line),
+            _scratch_dir(root, scratch),
+        )
 
     raise ValueError(f"unsupported mode {mode!r}; expected 'gcov' or 'pc'")

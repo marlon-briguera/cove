@@ -149,9 +149,14 @@ def _repro_command(args: argparse.Namespace, argv: list[str] | None) -> str:
     """Replay the effective plan args (flags, filter, paths) exactly as given."""
     tokens = ["plan", *(sys.argv[1:] if argv is None else argv[1:])]
     # A replay must name the same lock and report even when the caller relied on defaults.
-    for flag, value in (("--lock", args.lock), ("--html", args.html)):
+    effective = [("--lock", args.lock), ("--html", args.html)]
+    if args.ifs is not None:
+        # Live knobs are effective even at their defaults; a replay that omits
+        # them would silently replay a different run.
+        effective += [("--transport", args.transport), ("--timeout", str(args.timeout))]
+    for flag, value in effective:
         if not any(token == flag or token.startswith(f"{flag}=") for token in tokens):
-            tokens += [flag, value]
+            tokens += [flag, str(value)]
     return shlex.join(["python3", "-m", "cove", *tokens])
 
 
@@ -253,7 +258,7 @@ def _retry_command(args: argparse.Namespace, *, debug_serial: bool = False) -> s
         tokens.append(f"--transport={args.transport}")
     if args.timeout is not None:
         tokens.append(f"--timeout={args.timeout}")
-    if debug_serial:
+    if debug_serial or args.debug_serial:
         tokens.append("--debug-serial")
     return shlex.join(["python3", "-m", "cove", *tokens])
 
@@ -277,6 +282,8 @@ def _print_runner_error(error: RunnerError, args: argparse.Namespace) -> None:
         print(f"    {shlex.join(['python3', '-m', 'cove', *tokens])}", file=sys.stderr)
     elif error.code in ("ERR_FRAME_CORRUPT", "ERR_TCP_TRANSPORT"):
         print("  retry:", file=sys.stderr)
+        # The corrupt retry keeps whatever the caller asked for, so the replay is
+        # the same run again rather than a quieter or noisier one.
         print(f"    {_retry_command(args)}", file=sys.stderr)
 
 

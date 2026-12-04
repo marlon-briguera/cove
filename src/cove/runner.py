@@ -33,7 +33,6 @@ GUEST_TCP_PORT = 5005
 _END = b"@@COVE_END@@"
 # Short terminate grace, then SIGKILL; boot and shutdown share one deadline.
 _TERM_GRACE_S = 1.0
-_KILL_GRACE_S = 2.0
 
 
 class RunnerError(Exception):
@@ -116,8 +115,10 @@ def _terminate(proc: subprocess.Popen[bytes], deadline: float) -> None:
             pass
     # SIGKILL cannot be ignored; never wait on a child that ignores SIGTERM.
     proc.kill()
+    # Reap promptly: the remaining budget only, plus a tiny floor so a SIGKILL
+    # that lands right on the deadline still reaps instead of leaving a zombie.
     try:
-        proc.wait(timeout=_KILL_GRACE_S)
+        proc.wait(timeout=max(deadline - time.monotonic(), 0.1))
     except subprocess.TimeoutExpired:  # pragma: no cover - unkillable in-kernel child
         pass  # nothing more can be done; never mask the harvest's own error
 
@@ -127,13 +128,23 @@ def _echo(chunk: bytes, enabled: bool) -> None:
         print(chunk.decode("utf-8", "replace"), end="", file=sys.stderr)
 
 
-def _marker_seen(seen: bytes, marker: bytes) -> bool:
-    """True only when ``marker`` is a whole line, never a substring of boot noise."""
+def _end_line(seen: bytes, *, eof: bool = False) -> bool:
+    """True when a whole ``@@COVE_END@@`` line is present.
+
+    While the stream is open the marker is not an end until its newline arrives:
+    the writer may still append ``" suffix\\n"`` to the same line. Only at EOF is
+    an unterminated final marker accepted, since no byte can follow it.
+    """
     start = 0
-    while (index := seen.find(marker, start)) != -1:
+    while (index := seen.find(_END, start)) != -1:
         before_ok = index == 0 or seen[index - 1 : index] == b"\n"
-        after = index + len(marker)
-        after_ok = after == len(seen) or seen[after : after + 1] in (b"\n", b"\r")
+        after = index + len(_END)
+        tail = seen[after:]
+        after_ok = (
+            seen[after : after + 1] == b"\n"
+            or seen[after : after + 2] == b"\r\n"
+            or (eof and tail in (b"", b"\r"))
+        )
         if before_ok and after_ok:
             return True
         start = index + 1
@@ -168,7 +179,7 @@ def _serial_harvest(
         try:
             selector.register(proc.stdout, selectors.EVENT_READ)
             reader = _SerialReader(proc.stdout.fileno())
-            while not _marker_seen(reader.raw, _END):
+            while not _end_line(reader.raw):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break  # timeout is reported below, with the tail we have
@@ -191,7 +202,7 @@ def _serial_harvest(
     try:
         return extract_frame(text)
     except FrameError as error:
-        if _marker_seen(reader.raw, _END):
+        if _end_line(reader.raw, eof=True):
             raise RunnerError(ERR_FRAME_CORRUPT, error.message, error.tail_lines) from None
         if expired:
             exited = proc.returncode
@@ -205,11 +216,16 @@ def _serial_harvest(
         raise RunnerError(ERR_FRAME_CORRUPT, error.message, error.tail_lines) from None
 
 
-def _drain(proc: subprocess.Popen[bytes], limit: int = 65536, budget: float = 0.2) -> str:
-    """Bounded read of whatever serial QEMU left buffered after it was reaped.
+def _drain(
+    proc: subprocess.Popen[bytes],
+    limit: int = 65536,
+    budget: float = 0.0,
+    debug_serial: bool = False,
+) -> str:
+    """Read only what serial QEMU already buffered after it was reaped.
 
-    A bare ``read()`` would hang if a grandchild still holds the pipe, so this
-    is non-blocking and stops after ``limit`` bytes or ``budget`` seconds.
+    A bare ``read()`` would hang if a grandchild still holds the pipe, so this is
+    non-blocking: with the default zero budget it drains buffered bytes and stops.
     """
     assert proc.stdout is not None
     fd = proc.stdout.fileno()
@@ -219,9 +235,7 @@ def _drain(proc: subprocess.Popen[bytes], limit: int = 65536, budget: float = 0.
     deadline = time.monotonic() + budget
     try:
         while total < limit:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
+            remaining = max(deadline - time.monotonic(), 0.0)
             readable, _, _ = select.select([fd], [], [], remaining)
             if not readable:
                 break
@@ -233,6 +247,7 @@ def _drain(proc: subprocess.Popen[bytes], limit: int = 65536, budget: float = 0.
                 break
             if not chunk:
                 break  # EOF: the last writer closed
+            _echo(chunk, debug_serial)
             chunks.append(chunk)
             total += len(chunk)
     finally:
@@ -255,36 +270,48 @@ def _accept_frame(
     connection: socket.socket | None = None
     data = b""
     try:
-        selector.register(listener, selectors.EVENT_READ)
-        selector.register(reader.fd, selectors.EVENT_READ)
+        # Explicit tags: fileobj identity is not enough once the listener is gone.
+        selector.register(listener, selectors.EVENT_READ, "listen")
+        selector.register(reader.fd, selectors.EVENT_READ, "serial")
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return None, None, ""
             for key, _ in selector.select(remaining):
-                if key.fileobj is listener:
+                if key.data == "listen":
                     try:
                         connection, _ = listener.accept()
                     except OSError as error:
                         return None, error, ""
-                    if connection is not None:
-                        selector.register(connection, selectors.EVENT_READ)
+                    # One guest connection per boot: stop accepting immediately.
+                    selector.unregister(listener)
+                    # Nonblocking so a slow guest cannot outlive the deadline.
+                    connection.setblocking(False)
+                    selector.register(connection, selectors.EVENT_READ, "client")
                     break
-                if key.fileobj is connection:
+                if key.data == "client":
                     try:
                         chunk = connection.recv(65536)
-                    except OSError as error:  # includes socket.timeout
+                    except BlockingIOError:
+                        # Spurious readiness: the socket stays registered.
+                        break
+                    except OSError as error:
                         return None, error, ""
                     selector.unregister(connection)
                     if not chunk:
                         # A clean close is not a transport fault; partial bytes are
-                        # incomplete framing and get reported as such.
+                        # incomplete framing and get reported as such. A final
+                        # unterminated @@COVE_END@@ is a whole line at EOF.
+                        if _end_line(data, eof=True):
+                            return data.decode("utf-8", "replace"), None, ""
                         return None, None, data.decode("utf-8", "replace")
                     data += chunk
-                    if _marker_seen(data, _END):
+                    if _end_line(data):
                         return data.decode("utf-8", "replace"), None, ""
-                    selector.register(connection, selectors.EVENT_READ)
+                    selector.register(connection, selectors.EVENT_READ, "client")
                     break
+                if key.data != "serial":  # pragma: no cover - no other tags exist
+                    continue
                 chunk = reader.read()
                 _echo(chunk, debug_serial)
                 if not chunk:
@@ -316,18 +343,24 @@ def _tcp_harvest(
         listener.close()
         raise
     assert proc.stdout is not None
-    reader = _SerialReader(proc.stdout.fileno())
+    # Cleanup is live from the instant the child exists: a reader/selector setup
+    # failure must still close the listener, close the pipe and reap the child.
+    serial_prefix = ""
     try:
+        reader = _SerialReader(proc.stdout.fileno())
         frame_text, transport_error, partial = _accept_frame(
             listener, reader, deadline, debug_serial
         )
         # Capture expiry before shutdown, so a slow SIGTERM grace cannot turn an
         # early close into a bogus deadline expiry.
         expired = time.monotonic() >= deadline
+        serial_prefix = reader.text()
     finally:
         listener.close()
         _terminate(proc, deadline)
-        serial = reader.text() + "\n" + _drain(proc)
+        # Faithful echo: the drained bytes are appended verbatim, never with a
+        # synthetic newline that would split or invent a serial line.
+        serial = serial_prefix + _drain(proc, debug_serial=debug_serial)
 
     tail = _tail(serial)
     if frame_text is None:

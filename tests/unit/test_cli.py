@@ -16,8 +16,6 @@ import pytest
 from cove.__main__ import _make_server, _parser, main
 from cove.demo import load_demo_harvests
 from cove.models import load_lockfile, sha256_file
-from cove.planner import reconcile
-from cove.render import render_html
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "fixtures"
@@ -778,60 +776,114 @@ def test_frame_corrupt_prints_a_copyable_retry_from_the_effective_args(
     assert "--demo" not in retry
 
 
+def test_frame_corrupt_retry_keeps_the_callers_debug_serial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from cove.runner import RunnerError
+
+    ifs = _ifs(tmp_path)
+    html = tmp_path / "report.html"
+
+    def corrupt(*args: object, **kwargs: object) -> object:
+        raise RunnerError("ERR_FRAME_CORRUPT", "CRC32 mismatch: deadbeef", ("line",))
+
+    monkeypatch.setattr("cove.__main__.run_qemu_harvest", corrupt)
+
+    code = main(
+        [
+            "plan", "--ifs", str(ifs), "--lock", str(LOCK), "--html", str(html),
+            "--debug-serial", "--transport", "tcp", "--timeout", "5",
+        ]
+    )
+
+    assert code == 2
+    captured = capsys.readouterr()
+    retry = next(
+        line.strip()
+        for line in captured.err.splitlines()
+        if line.strip().startswith("python3 -m cove")
+    )
+    # The corrupt retry replays the same run: the caller's echo stays on.
+    retry_args = shlex.split(retry)
+    assert "--debug-serial" in retry_args
+    assert "--transport=tcp" in retry_args
+    assert "--timeout=5" in retry_args
+
+
+def test_timeout_retry_forces_debug_serial_even_when_not_requested(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ifs = _ifs(tmp_path)
+    _patch_live(monkeypatch, fail=True)
+
+    code = main(
+        [
+            "plan", "--ifs", str(ifs), "--lock", str(LOCK),
+            "--html", str(tmp_path / "r.html"),
+        ]
+    )
+
+    assert code == 2
+    captured = capsys.readouterr()
+    retry = next(
+        line.strip()
+        for line in captured.err.splitlines()
+        if line.strip().startswith("python3 -m cove")
+    )
+    # A timeout's whole diagnostic is the echoed serial, so it is forced on.
+    assert "--debug-serial" in shlex.split(retry)
+
+
 def _commands(text: str, element_id: str) -> str:
     match = re.search(rf'<code id="{element_id}" class="cmd">(.*?)</code>', text)
     assert match is not None, f"missing {element_id}"
     return html_module.unescape(match.group(1))
 
 
-def _live_drift_result():
-    """A live-mode PlanResult whose files drive per-file command generation."""
-    run1, run2 = load_demo_harvests(FIXTURES)
-    return reconcile(
-        run1,
-        run2,
-        load_lockfile(LOCK),
-        ROOT,
-        demo_mode=False,
-        # Exactly what _repro_command() emits for the effective live args.
-        repro_command=(
-            "python3 -m cove plan --ifs=build/cove-x86_64.ifs "
-            "--transport=tcp --timeout=7 --debug-serial"
-        ),
-    )
+def test_generated_report_commands_replay_through_the_cli_parser(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Drive a full live CLI invocation so the report's cmd-repro comes from the
+    # real _repro_command(), not a hand-written stand-in. No --transport and no
+    # --timeout are passed: their effective defaults must still be replayed.
+    ifs = _ifs(tmp_path)
+    html = tmp_path / "report.html"
+    _patch_live(monkeypatch)
 
-
-def test_generated_report_commands_replay_through_the_cli_parser() -> None:
-    result = _live_drift_result()
-    text = render_html(
-        result,
-        lock_path="fixtures/coverage.lock",
-        live={
-            "ifs": "build/cove-x86_64.ifs",
-            "transport": "tcp",
-            "timeout": 7,
-            "debug_serial": True,
-        },
-    )
+    assert main(["plan", "--ifs", str(ifs), "--lock", str(LOCK), "--html", str(html)]) == 1
+    text = html.read_text(encoding="utf-8")
 
     parser = _parser()
     ids = re.findall(r'<code id="(cmd-[^"]+)" class="cmd">', text)
-    assert len(ids) >= 3, ids
+    assert {"cmd-repro", "cmd-apply"} <= set(ids), ids
+    assert any(element_id.startswith("cmd-file-") for element_id in ids), ids
     for element_id in ids:
         command = _commands(text, element_id)
+        if element_id == "cmd-undo":
+            continue  # undo replays no live knobs
+        # Presence matters: an omitted flag still parses to the same defaults, so
+        # only these two assertions catch a replay that silently dropped a knob.
+        # cmd-repro is space-separated, the generated commands use `=`.
+        flags = shlex.split(command)
+        assert any(token.startswith("--transport") for token in flags), (
+            element_id,
+            command,
+        )
+        assert any(token.startswith("--timeout") for token in flags), (
+            element_id,
+            command,
+        )
         # Replay as the CLI would, dropping the "cove" or "python3 -m cove" head.
-        tokens = shlex.split(command)
+        tokens = flags
         if tokens[:1] == ["python3"]:
             tokens = tokens[3:]
         else:
             tokens = tokens[1:]
         args = parser.parse_args(tokens)
-        if args.command == "undo":
-            continue
-        assert args.ifs == "build/cove-x86_64.ifs", (element_id, command)
-        assert args.transport == "tcp"
-        assert args.timeout == 7
-        assert args.debug_serial is True
+        assert args.ifs == str(ifs), (element_id, command)
+        assert args.transport == "ser1", (element_id, command)
+        assert args.timeout == 15, (element_id, command)
+        assert args.debug_serial is False
         assert not getattr(args, "demo", False)
     for element_id in (i for i in ids if i.startswith("cmd-file-")):
         parsed = shlex.split(_commands(text, element_id))

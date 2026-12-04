@@ -112,6 +112,8 @@ def _gcov_stub(
     *,
     expect_payload: bytes = b"adcg-bytes",
     expect_gcno: bytes | None = None,
+    expect_source: str | None = None,
+    expected_cwd: str | None = None,
 ) -> Path:
     (tmp_path / "out.gcov").write_text(
         _gcov_text(counts if counts is not None else {1: "1", 4: "1"}),
@@ -126,6 +128,15 @@ def _gcov_stub(
     if expect_gcno is not None:
         body += f"test \"$(sha256sum < hal.gcno | cut -d' ' -f1)\" = '{_sha256(expect_gcno)}'\n"
     body += f"test \"$(sha256sum < hal.gcda | cut -d' ' -f1)\" = '{_sha256(expect_payload)}'\n"
+    if expect_source is not None:
+        # The recorded source must be staged at the path gcov resolves.
+        body += (
+            f"test \"$(sha256sum < '{expect_source}' | cut -d' ' -f1)\" = "
+            f"'{_sha256(SAMPLE_SOURCE.encode())}'\n"
+        )
+    if expected_cwd is not None:
+        # Shell glob so a random staging dir can be matched by shape.
+        body += f"case \"$PWD\" in {expected_cwd}) ;; *) false ;; esac\n"
     body += f"cat '{tmp_path / 'out.gcov'}'\n"
     return _tool(tmp_path, "ntox86_64-gcov", body)
 
@@ -146,6 +157,8 @@ def test_gcov_mode_builds_a_canonical_sorted_harvest(tmp_path: Path) -> None:
         tmp_path,
         {1: "2", 3: "2", 4: "2", 7: "1", 9: "1", 10: "#####", 12: "1"},
         expect_gcno=payload,
+        expect_source="../fixtures/hal.c",
+        expected_cwd="*/obj",
     )
 
     harvest = symbolize_frame(
@@ -211,24 +224,92 @@ def test_staging_never_uses_the_host_tmp(tmp_path: Path, monkeypatch: pytest.Mon
     assert dirs and all(Path(str(d)).is_relative_to(target / ".scratch") for d in dirs)
 
 
+def test_staging_never_probes_the_host_temp_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = _repo(tmp_path)
+    gcno = target / "fixtures" / "hal.gcno"
+    gcno.write_bytes(_gcno_bytes(target / "qnx_agent"))
+    elf = tmp_path / "hal.elf"
+    elf.write_bytes(b"\x7fELF")
+
+    def forbidden(*args: object, **kwargs: object) -> str:
+        raise AssertionError("staging must not probe the host temp dir")
+
+    # The old validator probed the host temp dir to prove it was outside the
+    # checkout; the checkout's own .scratch/ needs no such external look.
+    monkeypatch.setattr(symbolizer.tempfile, "gettempdir", forbidden)
+
+    assert symbolize_frame(
+        _frame(), mode="gcov", gcno=gcno, source_root=target, gcov=_gcov_stub(tmp_path)
+    ).lines
+    source = target / "fixtures" / "hal.c"
+    pc_stub = _tool(
+        tmp_path,
+        "ntox86_64-addr2line",
+        f"printf 'hal_post\\n{source}:3\\n'\nprintf 'hal_recover\\n{source}:9\\n'\n",
+    )
+    assert symbolize_frame(
+        _frame(mode="pc"), mode="pc", elf=elf, source_root=target, addr2line=pc_stub
+    ).lines
+
+
 def test_staging_rejects_a_scratch_dir_outside_the_repo(tmp_path: Path) -> None:
     target = _repo(tmp_path)
     gcno = target / "fixtures" / "hal.gcno"
     gcno.write_bytes(_gcno_bytes(target / "qnx_agent"))
-    external = tmp_path / "elsewhere"
-    external.mkdir()
+    # Reject an override that is adjacent to the checkout, and one that is a
+    # real directory inside it but not the .scratch/ root (checkout/build).
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    inside_checkout_but_not_scratch = target / "build"
+    inside_checkout_but_not_scratch.mkdir()
 
-    with pytest.raises(ValueError, match="outside"):
+    for rejected in (outside, inside_checkout_but_not_scratch):
+        with pytest.raises(ValueError, match="outside"):
+            symbolize_frame(
+                _frame(),
+                mode="gcov",
+                gcno=gcno,
+                source_root=target,
+                gcov=_gcov_stub(tmp_path),
+                scratch=rejected,
+            )
+        assert not list(rejected.iterdir()), f"nothing may be staged in {rejected}"
+
+    # A subdirectory strictly inside .scratch/ is the one accepted override.
+    inside = target / ".scratch" / "nested"
+    symbolize_frame(
+        _frame(),
+        mode="gcov",
+        gcno=gcno,
+        source_root=target,
+        gcov=_gcov_stub(tmp_path),
+        scratch=inside,
+    )
+    assert inside.is_dir()
+
+
+def test_staging_rejects_a_scratch_override_that_is_a_symlink(tmp_path: Path) -> None:
+    target = _repo(tmp_path)
+    gcno = target / "fixtures" / "hal.gcno"
+    gcno.write_bytes(_gcno_bytes(target / "qnx_agent"))
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = target / "link-scratch"
+    link.symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="symlink"):
         symbolize_frame(
             _frame(),
             mode="gcov",
             gcno=gcno,
             source_root=target,
             gcov=_gcov_stub(tmp_path),
-            scratch=external,
+            scratch=link,
         )
 
-    assert not list(external.iterdir()), "nothing may be staged outside the repo"
+    assert not list(outside.iterdir()), "a symlink must never widen the staging root"
 
 
 def test_staging_rejects_a_symlinked_scratch_that_escapes(tmp_path: Path) -> None:
@@ -245,6 +326,44 @@ def test_staging_rejects_a_symlinked_scratch_that_escapes(tmp_path: Path) -> Non
         )
 
     assert not list(outside.iterdir()), "a symlink must never widen the staging root"
+
+
+def test_both_tools_run_inside_an_accepted_scratch_override(tmp_path: Path) -> None:
+    target = _repo(tmp_path)
+    gcno = target / "fixtures" / "hal.gcno"
+    gcno.write_bytes(_gcno_bytes(target / "qnx_agent"))
+    source = target / "fixtures" / "hal.c"
+    elf = target / "hal.elf"
+    elf.write_bytes(b"\x7fELF-override")
+    nested = target / ".scratch" / "nested"
+
+    gcov = _gcov_stub(tmp_path, expected_cwd="*/nested/*/obj")
+    symbolize_frame(
+        _frame(), mode="gcov", gcno=gcno, source_root=target, gcov=gcov, scratch=nested
+    )
+
+    # addr2line gets the override itself as cwd, not the checkout's .scratch/.
+    addr2line = _tool(
+        tmp_path,
+        "ntox86_64-addr2line",
+        _check_block(tmp_path)
+        + f"test \"$PWD\" = '{nested.resolve()}'\n"
+        + f"printf 'hal_post\\n{source}:3\\n'\n"
+        + f"printf 'hal_recover\\n{source}:9\\n'\n",
+    )
+    symbolize_frame(
+        _frame(mode="pc"),
+        mode="pc",
+        elf=elf,
+        source_root=target,
+        addr2line=addr2line,
+        scratch=nested,
+    )
+    _assert_invocations(
+        tmp_path,
+        ["-f", "-C", "-e", str(elf.resolve()), "0x400100", "0x400200"],
+        cwd_check=lambda cwd: cwd == nested.resolve(),
+    )
 
 
 def test_gcov_without_a_gcno_is_a_clean_value_error(tmp_path: Path) -> None:
@@ -310,16 +429,23 @@ def test_pc_mode_symbolizes_pcs_through_addr2line(tmp_path: Path) -> None:
     target = _repo(tmp_path)
     source = target / "fixtures" / "hal.c"
     elf = target / "hal.elf"
-    elf.write_bytes(b"\x7fELF")
+    elf_bytes = b"\x7fELF-pc-mode"
+    elf.write_bytes(elf_bytes)
+    scratch = (target / ".scratch").resolve()
     # addr2line -f prints the function name, then the `file:line`, per PC.
     addr2line = _tool(
         tmp_path,
         "ntox86_64-addr2line",
         _check_block(tmp_path)
         + "test \"$1\" = '-f' && test \"$2\" = '-C' && test \"$3\" = '-e'\n"
-        + f"test \"$4\" = '{elf}'\n"
+        + f"test \"$4\" = '{elf.resolve()}'\n"
         + "test \"$#\" -eq 6\n"
         + "test \"$5\" = '0x400100' && test \"$6\" = '0x400200'\n"
+        # The tool must run inside the checkout's staged .scratch/ ...
+        + f"test \"$PWD\" = '{scratch}'\n"
+        # ... and it must actually see the ELF bytes at the path it was given.
+        + f"test \"$(sha256sum < '{elf.resolve()}' | cut -d' ' -f1)\" = "
+        + f"'{_sha256(elf_bytes)}'\n"
         + f"printf 'hal_post\\n{source}:3\\n'\n"
         + f"printf 'hal_recover\\n{source}:9\\n'\n",
     )
@@ -332,11 +458,11 @@ def test_pc_mode_symbolizes_pcs_through_addr2line(tmp_path: Path) -> None:
     assert harvest.lines == {"fixtures/hal.c": {3: 1, 9: 1}}
     # Repo-relative, never the host-absolute staging path.
     assert all(not Path(file).is_absolute() for file in harvest.lines)
-    # addr2line takes an absolute ELF; it needs no staging cwd.
+    # addr2line gets an absolute ELF and the validated .scratch/ as its cwd.
     _assert_invocations(
         tmp_path,
-        ["-f", "-C", "-e", str(elf), "0x400100", "0x400200"],
-        cwd_check=lambda cwd: cwd.is_dir(),
+        ["-f", "-C", "-e", str(elf.resolve()), "0x400100", "0x400200"],
+        cwd_check=lambda cwd: cwd == scratch,
     )
 
 
@@ -396,6 +522,32 @@ def test_pc_harvest_fails_when_addr2line_answers_fewer_pcs_than_sent(
         )
 
     assert "returned 2 lines for 2 PCs" in str(excinfo.value)
+
+
+def test_pc_harvest_fails_when_addr2line_answers_more_pcs_than_sent(
+    tmp_path: Path,
+) -> None:
+    target = _repo(tmp_path)
+    source = target / "fixtures" / "hal.c"
+    elf = tmp_path / "hal.elf"
+    elf.write_bytes(b"\x7fELF")
+    # Two PCs sent, three function/location pairs returned: an extra pair is
+    # as untrustworthy as a missing one, so it must never be truncated away.
+    addr2line = _tool(
+        tmp_path,
+        "ntox86_64-addr2line",
+        f"printf 'hal_post\\n{source}:3\\n';"
+        f"printf 'hal_recover\\n{source}:9\\n';"
+        f"printf 'hal_extra\\n{source}:12\\n'",
+    )
+
+    with pytest.raises(RunnerError) as excinfo:
+        symbolize_frame(
+            _frame(mode="pc"), mode="pc", elf=elf, source_root=target, addr2line=addr2line
+        )
+
+    assert "returned 6 lines for 2 PCs" in str(excinfo.value)
+    assert "hal_extra" in excinfo.value.tail_lines[-2]
 
 
 def test_pc_mode_without_an_elf_is_a_clean_value_error(tmp_path: Path) -> None:
@@ -521,6 +673,31 @@ def test_dotdot_is_resolved_against_the_recorded_compilation_dir(tmp_path: Path)
     )
     # Same string against a compilation dir that escapes the repo must not pass.
     assert symbolizer._repo_relative("../fixtures/hal.c", target, tmp_path) is None
+
+
+def test_comp_dir_escape_is_not_rebased_onto_a_same_named_repo_file(
+    tmp_path: Path,
+) -> None:
+    target = _repo(tmp_path)
+    outside = tmp_path / "outside"
+    (outside / "qnx_agent" / "fixtures").mkdir(parents=True)
+    # Against the recorded comp_dir the path is a real file, but it escapes the
+    # repo. The repo also has fixtures/hal.c: same recorded name, different file.
+    external = outside / "qnx_agent" / "fixtures" / "hal.c"
+    external.write_text("/* an external hal.c */\n", encoding="utf-8")
+    assert (target / "fixtures" / "hal.c").is_file()
+
+    assert (
+        symbolizer._repo_relative("fixtures/hal.c", target, outside / "qnx_agent")
+        is None
+    )
+    # The same recorded path resolves normally through the repo's own comp_dir.
+    assert (
+        symbolizer._repo_relative(
+            "fixtures/hal.c", target, target / "qnx_agent"
+        )
+        == "fixtures/hal.c"
+    )
 
 
 def test_a_symlink_that_escapes_the_repo_is_rejected(tmp_path: Path) -> None:
