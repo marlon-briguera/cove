@@ -9,6 +9,10 @@ LDFLAGS :=
 
 # gcov is the collector chosen by the 90-minute spike (see ADR 0001).
 COVERAGE_CFLAGS := -ftest-coverage -fprofile-arcs
+# The fixture object is built at -O0 even though the agent is -O2: at -O2 the
+# inliner folds hal_post/hal_trace into their callers, so their per-line
+# counters collapse and fixtures/coverage.lock's pinned counts no longer match.
+FIXTURE_OPT ?= -O0
 LIBGCOV := $(QNX_HOST)/usr/lib/gcc/x86_64-pc-nto-qnx8.0.0/12.2.0/libgcov.a
 
 BUILD := ../build
@@ -35,7 +39,7 @@ $(BUILD)/collector_hooks.o: collector_hooks.c coverage_proto.h | $(BUILD)
 	$(CC) $(CFLAGS) -c -o $@ collector_hooks.c
 
 $(BUILD)/$(FIXTURE_NAME).elf: $(FIXTURE) $(BUILD)/collector_hooks.o coverage_proto.h | $(BUILD)
-	$(CC) $(CFLAGS) $(COVERAGE_CFLAGS) -c -o $(BUILD)/$(FIXTURE_NAME).o $(FIXTURE)
+	$(CC) $(CFLAGS) $(FIXTURE_OPT) $(COVERAGE_CFLAGS) -c -o $(BUILD)/$(FIXTURE_NAME).o $(FIXTURE)
 	$(CC) $(CFLAGS) -o $@ $(BUILD)/$(FIXTURE_NAME).o $(BUILD)/collector_hooks.o $(LIBGCOV) $(LDFLAGS)
 
 clean:

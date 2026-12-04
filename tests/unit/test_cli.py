@@ -105,18 +105,18 @@ def test_plan_requires_demo_or_ifs(tmp_path: Path, capsys: pytest.CaptureFixture
     assert not (tmp_path / "r.html").exists()
 
 
-def test_plan_ifs_before_runner_errors_two_instead_of_falling_back_to_demo(
+def test_plan_ifs_without_an_image_exits_two_instead_of_falling_back_to_demo(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     html = tmp_path / "live.html"
 
     code = main(
-        ["plan", "--ifs", "build/cove-x86_64.ifs", "--lock", str(LOCK), "--html", str(html)]
+        ["plan", "--ifs", str(tmp_path / "absent.ifs"), "--lock", str(LOCK), "--html", str(html)]
     )
 
     err = capsys.readouterr().err
     assert code == 2
-    assert "runner" in err.lower() or "T-006" in err
+    assert "ifs" in err.lower()
     assert "DEMO MODE" not in err
     assert not html.exists()
 
@@ -183,15 +183,15 @@ def test_undo_without_a_backup_exits_two(
     assert "backup" in capsys.readouterr().err.lower()
 
 
-def test_apply_ifs_before_runner_errors_two(
+def test_apply_ifs_without_an_image_errors_two(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     lock = _copy_lock(tmp_path)
 
-    code = main(["apply", "--ifs", "build/cove-x86_64.ifs", "--lock", str(lock)])
+    code = main(["apply", "--ifs", str(tmp_path / "absent.ifs"), "--lock", str(lock)])
 
     assert code == 2
-    assert "runner" in capsys.readouterr().err.lower() or "T-006" in capsys.readouterr().err
+    assert "ifs" in capsys.readouterr().err.lower()
 
 
 def test_apply_refuses_an_unstable_harvest(
@@ -213,8 +213,7 @@ def test_apply_refuses_an_unstable_harvest(
     assert not lock.with_name("coverage.lock.bak").exists()
 
 
-def test_unknown_command_returns_two_instead_of_raising() -> None:
-    assert main(["bogus"]) == 2
+def test_unknown_command_returns_two_instead_of_raising() -> None:    assert main(["bogus"]) == 2
 
 
 def test_help_returns_zero() -> None:
@@ -413,3 +412,206 @@ def test_serve_binds_loopback_and_serves_the_requested_dir(tmp_path: Path) -> No
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+# ---- live --ifs mode --------------------------------------------------
+
+
+def _fake_frame(seq: int = 1, mode: str = "gcov"):
+    from cove.framing import FramePayload
+
+    return FramePayload(
+        version=1,
+        mode=mode,
+        seq=seq,
+        payload=b"adcg-payload",
+        crc32_hex="0" * 8,
+    )
+
+
+def _ifs(tmp_path: Path, *, notes: bool = True) -> Path:
+    """An IFS with the .gcno notes the shipped gcov collector needs."""
+    ifs = tmp_path / "cove.ifs"
+    ifs.write_bytes(b"ifs")
+    if notes:
+        ifs.with_suffix(".gcno").write_bytes(b"notes")
+    return ifs
+
+
+def _patch_live(
+    monkeypatch: pytest.MonkeyPatch, *, run2_extra: bool = False, fail: bool = False
+) -> dict[str, list[object]]:
+    """Stand in for QEMU + addr2line, keeping the CLI's reconcile path real."""
+    from cove.models import Harvest
+    from cove.runner import RunnerError
+
+    calls: dict[str, list[object]] = {"harvest": [], "symbolize": []}
+
+    def fake_harvest(ifs_path: object, **kwargs: object) -> object:
+        calls["harvest"].append((ifs_path, kwargs))
+        if fail:
+            raise RunnerError(
+                "ERR_QEMU_TIMEOUT", "no frame within 15s", ("boot-line-1", "boot-line-2")
+            )
+        return _fake_frame(seq=len(calls["harvest"]))
+
+    def fake_symbolize(frame: object, **kwargs: object) -> Harvest:
+        calls["symbolize"].append((frame, kwargs))
+        lines = {"fixtures/hal_qnx.c": {39: 1, 55: 1}}
+        if run2_extra and getattr(frame, "seq", 0) == 2:
+            lines["fixtures/hal_qnx.c"][55] = 2
+        return Harvest(mode="gcov", fixture_sha256="f" * 64, lines=lines)
+
+    monkeypatch.setattr("cove.__main__.run_qemu_harvest", fake_harvest)
+    monkeypatch.setattr("cove.__main__.symbolize_frame", fake_symbolize)
+    return calls
+
+
+def test_plan_ifs_runs_a_dual_harvest_and_exits_one_on_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ifs = _ifs(tmp_path)
+    html = tmp_path / "report.html"
+    calls = _patch_live(monkeypatch)
+
+    code = main(["plan", "--ifs", str(ifs), "--lock", str(LOCK), "--html", str(html)])
+
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "[DRIFT]" in out
+    assert "DEMO MODE" not in out
+    assert len(calls["harvest"]) == 2, "live mode needs two consecutive harvests"
+    assert len(calls["symbolize"]) == 2
+    assert html.exists()
+    report = html.read_text(encoding="utf-8")
+    # The demo banner exists but must stay hidden in a live report.
+    assert 'id="demo-banner"' in report and " hidden>" in report
+    assert "cove plan --demo" not in report
+    assert "--demo" not in report.split("repro:", 1)[-1].split("</code>", 1)[0]
+
+
+def test_plan_ifs_reports_unstable_when_the_two_runs_disagree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ifs = _ifs(tmp_path)
+    _patch_live(monkeypatch, run2_extra=True)
+
+    code = main(
+        ["plan", "--ifs", str(ifs), "--lock", str(LOCK), "--html", str(tmp_path / "r.html")]
+    )
+
+    assert code == 1
+    assert "[UNSTABLE]" in capsys.readouterr().out
+
+
+def test_plan_ifs_runner_error_exits_two_with_the_tail_and_no_demo_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ifs = _ifs(tmp_path)
+    html = tmp_path / "report.html"
+    _patch_live(monkeypatch, fail=True)
+
+    code = main(["plan", "--ifs", str(ifs), "--lock", str(LOCK), "--html", str(html)])
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "ERR_QEMU_TIMEOUT" in captured.err
+    assert "boot-line-2" in captured.err
+    assert "DEMO MODE" not in captured.out
+    assert "[DRIFT]" not in captured.out
+    assert not html.exists()
+
+
+def test_apply_ifs_runner_error_exits_two_and_leaves_the_lock_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ifs = _ifs(tmp_path)
+    lock = _copy_lock(tmp_path)
+    before = lock.read_bytes()
+    _patch_live(monkeypatch, fail=True)
+
+    code = main(["apply", "--ifs", str(ifs), "--lock", str(lock)])
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "ERR_QEMU_TIMEOUT" in captured.err
+    assert lock.read_bytes() == before
+    assert not lock.with_name("coverage.lock.bak").exists()
+
+
+def test_apply_ifs_promotes_a_stable_live_harvest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ifs = _ifs(tmp_path)
+    lock = _copy_lock(tmp_path)
+    _patch_live(monkeypatch)
+
+    code = main(["apply", "--ifs", str(ifs), "--lock", str(lock)])
+
+    assert code == 0
+    assert "Applied dual harvest" in capsys.readouterr().out
+    assert load_lockfile(lock).files["fixtures/hal_qnx.c"].expected == {39: 1, 55: 1}
+    assert lock.with_name("coverage.lock.bak").exists()
+
+
+def test_live_mode_threads_transport_timeout_and_debug_serial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ifs = _ifs(tmp_path)
+    calls = _patch_live(monkeypatch)
+
+    main(
+        [
+            "plan", "--ifs", str(ifs), "--lock", str(LOCK),
+            "--html", str(tmp_path / "r.html"),
+            "--transport", "tcp", "--timeout", "3", "--debug-serial",
+        ]
+    )
+
+    assert calls["harvest"], "no harvest attempted"
+    for _, kwargs in calls["harvest"]:
+        assert kwargs["transport"] == "tcp"
+        assert kwargs["timeout"] == 3
+        assert kwargs["debug_serial"] is True
+
+
+def test_apply_accepts_transport_timeout_and_debug_serial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ifs = _ifs(tmp_path)
+    calls = _patch_live(monkeypatch)
+
+    main(
+        [
+            "apply", "--ifs", str(ifs), "--lock", str(_copy_lock(tmp_path)),
+            "--transport", "ser1", "--timeout", "9", "--debug-serial",
+        ]
+    )
+
+    assert calls["harvest"]
+    for _, kwargs in calls["harvest"]:
+        assert kwargs["transport"] == "ser1"
+        assert kwargs["timeout"] == 9
+        assert kwargs["debug_serial"] is True
+
+
+def test_live_symbolizer_missing_gcno_exits_two_without_a_demo_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import cove.__main__ as cli
+
+    ifs = _ifs(tmp_path, notes=False)  # no cove.gcno beside it
+    monkeypatch.setattr(cli, "run_qemu_harvest", lambda *a, **k: _fake_frame())
+
+    code = main(
+        [
+            "plan", "--ifs", str(ifs), "--lock", str(LOCK),
+            "--html", str(tmp_path / "r.html"),
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert code == 2
+    assert "gcno" in captured.err.lower()
+    assert "DEMO MODE" not in captured.out
+    assert captured.out == ""
