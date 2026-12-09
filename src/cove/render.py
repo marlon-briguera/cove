@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
 import shlex
 from collections import Counter
 from pathlib import Path
 from urllib.parse import quote
 
-from cove.models import DivergenceItem, DriftItem, PlanResult, load_lockfile, sha256_file
+from cove.models import DivergenceItem, DriftItem, PlanResult, _parse_lockfile_bytes
 
 _SYMBOL = {
     "newly-uncovered": "-",
@@ -243,8 +244,8 @@ main { display: grid; gap: 1rem; padding-block: 1.5rem 3rem; }
        border-radius: 12px; }
 .card-heading { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem .75rem; }
 .kpi .card-heading { justify-content: space-between; }
-.badge { display: inline-flex; padding: .125rem .5rem; border: 1px solid;
-         border-radius: 6px; background: var(--slate-soft); color: var(--ink-2);
+.badge { display: inline-flex; align-items: center; gap: .25rem; padding: .125rem .5rem;
+         border: 1px solid; border-radius: 6px; background: var(--slate-soft); color: var(--ink-2);
          font: 700 .75rem/1.5 var(--mono); }
 .badge[data-tone="pass"] { color: var(--pass); background: var(--pass-bg); }
 .kpi h3, .bar-value { color: var(--ink-2); }
@@ -327,6 +328,8 @@ td.qnx { background: var(--qnx-tint); color: var(--indigo); }
 .symbol { font: 800 .9375rem/1.4 var(--mono); }
 #drift-rows tr { cursor: pointer; }
 #drift-rows tr:is(:hover, [aria-current="true"]) { background: var(--accent-tint); }
+#drift-rows td:first-child { border-inline-start: 4px solid transparent; }
+#drift-rows tr[aria-current="true"] td:first-child { border-inline-start-color: var(--accent); }
 #drift-rows tr:focus-visible { outline-offset: -2px; }
 .inspector { margin-top: .75rem; }
 .inspector-line { display: flex; flex-wrap: wrap; align-items: center;
@@ -696,9 +699,14 @@ def _line_delta(count: int) -> str:
 
 
 def _status_badge(verdict: str) -> str:
-    tone = {"PASS": "pass", "DRIFT": "fail", "UNSTABLE": "fail", "BASELINE": "neutral"}[verdict]
+    tone, icon = {
+        "PASS": ("pass", "check"),
+        "DRIFT": ("fail", "alert"),
+        "UNSTABLE": ("fail", "x"),
+        "BASELINE": ("neutral", "lock"),
+    }[verdict]
     label = verdict if verdict == "BASELINE" else f"[{verdict}]"
-    return f'<span class="badge" data-tone="{_escaped(tone)}">{_escaped(label)}</span>'
+    return f'<span class="badge" data-tone="{_escaped(tone)}">{_icon(icon)}{_escaped(label)}</span>'
 
 
 def _kpis(
@@ -835,21 +843,23 @@ def _withheld_note(title: str, detail: str) -> str:
 
 def _lock_details(path: Path, result: PlanResult) -> tuple[str, dict[str, int]]:
     digest = result.lock_sha256
-    baselines: dict[str, int] = {}
     try:
-        if path.is_file():
-            digest = digest or sha256_file(path)
-            if result.files and result.verdict != "UNSTABLE":
-                locked_files = load_lockfile(path).files
-                baselines = {
-                    summary.file: sum(
-                        1 for hit in locked_files[summary.file].expected.values() if hit > 0
-                    )
-                    for summary in result.files if summary.file in locked_files
-                }
+        if not path.is_file():
+            return digest, {}
+        raw = path.read_bytes()
+        disk_digest = hashlib.sha256(raw).hexdigest()
+        if digest and digest != disk_digest:
+            return digest, {}
+        digest = disk_digest
+        if not result.files or result.verdict == "UNSTABLE":
+            return digest, {}
+        locked_files = _parse_lockfile_bytes(raw).files
     except (OSError, ValueError):
-        pass
-    return digest, baselines
+        return digest, {}
+    return digest, {
+        summary.file: sum(1 for hit in locked_files[summary.file].expected.values() if hit > 0)
+        for summary in result.files if summary.file in locked_files
+    }
 
 
 def render_html(
@@ -877,7 +887,12 @@ def render_html(
         repro_args = shlex.split(result.repro_command)
     except ValueError:
         repro_args = []
-    scoped = any(arg == "--file" or arg.startswith("--file=") for arg in repro_args)
+    repro_flags = {arg.partition("=")[0] for arg in repro_args if arg.startswith("--")}
+    scoped = any(flag.startswith("--f") and "--file".startswith(flag) for flag in repro_flags)
+    unstable_flag = any(
+        flag.startswith("--demo-") and "--demo-unstable".startswith(flag) for flag in repro_flags
+    )
+    demo_unstable = unstable or (result.demo_mode and unstable_flag)
     zero_drift = (
         "0 drift lines in the selected scope"
         if scoped or result.qnx_only_hit != result.qnx_only_lock_hit
@@ -886,7 +901,7 @@ def render_html(
     plan_fields = ["--demo"] if result.demo_mode else []
     run_inputs: list[tuple[str, object]] = []
     if result.demo_mode:
-        run2 = "harvest_run2_unstable.json" if unstable else "harvest_run2.json"
+        run2 = "harvest_run2_unstable.json" if demo_unstable else "harvest_run2.json"
         run_inputs = [("Run 1", "fixtures/harvest_run1.json"), ("Run 2", f"fixtures/{run2}")]
     elif live:
         for field in ("ifs", "transport", "timeout"):
@@ -911,10 +926,10 @@ def render_html(
     if not demo_repro:
         replay_lock = lock_path if result.demo_mode else demo_lock
         demo_args = ["python3", "-m", "cove", "plan", "--demo", f"--lock={replay_lock}"]
-        if unstable:
+        if demo_unstable:
             demo_args.append("--demo-unstable")
         demo_repro = shlex.join(demo_args)
-    elif unstable and "--demo-unstable" not in repro_args:
+    elif unstable and not unstable_flag:
         demo_repro += " --demo-unstable"
     demo_disclosure = '<p>No QEMU boot ran for this report.</p>' if result.demo_mode else ""
     apply_hint = {
@@ -979,9 +994,14 @@ def render_html(
     {_divergence_table(result.divergences)}
   </div>
 </section>"""
-        drift_body = _withheld_note(
+        blocked_drift = _withheld_note(
             "Drift diff blocked.", "Cove classifies drift once both harvests agree line by line.",
         )
+        drift_body = f"""\
+<aside class="inspector" id="drift-inspector" aria-labelledby="inspector-title">
+  <h3 id="inspector-title">Source Drift Inspector</h3>
+  {blocked_drift}
+</aside>"""
     elif result.verdict == "DRIFT" and result.drifts:
         first = result.drifts[0]
         drift_body = f"""\

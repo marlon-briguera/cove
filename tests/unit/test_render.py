@@ -256,11 +256,19 @@ def test_html_uses_the_actual_verdict_harvest_and_four_kpis(
     cards = re.findall(r'<li class="kpi">(.*?)</li>', text, re.DOTALL)
     assert len(cards) == 4
     labels = ("QNX-Only Hit", "Drift Items", "Dual-Harvest Status", "Lockfile Baseline")
-    badges = (f"[{verdict}]", f"[{verdict}]",
-              "[UNSTABLE]" if verdict == "UNSTABLE" else "[PASS]", "BASELINE")
-    for card, label, badge in zip(cards, labels, badges, strict=True):
+    verdict_icon = {"DRIFT": "alert", "UNSTABLE": "x", "PASS": "check"}[verdict]
+    harvest_badge = ("[UNSTABLE]", "x") if verdict == "UNSTABLE" else ("[PASS]", "check")
+    badges = (
+        (f"[{verdict}]", verdict_icon), (f"[{verdict}]", verdict_icon),
+        harvest_badge, ("BASELINE", "lock"),
+    )
+    for card, label, (badge, icon) in zip(cards, labels, badges, strict=True):
         assert f"<h3>{label}</h3>" in card
-        assert re.search(rf'<span class="badge"[^>]*>{re.escape(badge)}</span>', card)
+        assert re.search(
+            rf'<span class="badge"[^>]*><svg\b[^>]*><use href="#i-{icon}"/></svg>'
+            rf'{re.escape(badge)}</span>',
+            card,
+        )
     assert f">{drift_value}<" in cards[1]
     assert confirmation in cards[2]
     assert digest in cards[3]
@@ -330,6 +338,56 @@ def test_html_chart_uses_the_selected_lock_even_when_its_count_exceeds_current_l
     assert "estimate" not in chart.lower()
 
 
+@pytest.fixture
+def changed_lock(tmp_path: Path) -> Path:
+    payload = json.loads((FIXTURES / "coverage.lock").read_bytes())
+    payload["files"]["fixtures/hal_qnx.c"]["expected"]["24"] = 1
+    lock = tmp_path / "changed.lock"
+    lock.write_text(json.dumps(payload), encoding="utf-8")
+    return lock
+
+
+@pytest.mark.parametrize("recorded_digest", [False, True])
+def test_html_lock_digest_and_marker_use_the_same_read(
+    changed_lock: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded_digest: bool,
+) -> None:
+    lock = tmp_path / "selected.lock"
+    shutil.copyfile(FIXTURES / "coverage.lock", lock)
+    digest = hashlib.sha256(lock.read_bytes()).hexdigest()
+    result = replace(_drift_result(), lock_sha256=digest if recorded_digest else "")
+    open_path = Path.open
+    reads = 0
+
+    def replace_after_first_open(path: Path, *args, **kwargs):
+        nonlocal reads
+        handle = open_path(path, *args, **kwargs)
+        if path == lock:
+            reads += 1
+            if reads == 1:
+                changed_lock.replace(lock)
+        return handle
+
+    monkeypatch.setattr(Path, "open", replace_after_first_open)
+    text = render_html(result, lock_path=str(lock))
+
+    assert f"SHA-256 <code>{digest}</code>" in text
+    assert 'class="bar-lock" style="left:76%"' in text
+    assert "Lockfile baseline: 19 covered lines" in text
+    assert reads == 1
+
+
+def test_html_withholds_baseline_when_disk_differs_from_the_plan(changed_lock: Path) -> None:
+    digest = hashlib.sha256((FIXTURES / "coverage.lock").read_bytes()).hexdigest()
+    result = replace(_drift_result(), lock_sha256=digest)
+
+    text = render_html(result, lock_path=str(changed_lock))
+
+    assert f"SHA-256 <code>{digest}</code>" in text
+    assert 'class="bar-lock"' not in text
+    assert 'class="swatch swatch-lock"' not in text
+    assert "Lockfile baseline unavailable" in text
+
+
 def test_html_omits_baseline_marker_for_an_invalid_lock(tmp_path: Path) -> None:
     lock = tmp_path / "invalid.lock"
     lock.write_text("invalid lock data", encoding="utf-8")
@@ -394,7 +452,10 @@ def test_html_pass_discloses_unchanged_files_without_rendering_a_table() -> None
     assert re.search(r'<details class="unchanged">\s*<summary>.*unchanged file', drift)
     file_details = drift.split("</summary>", 1)[1]
     assert "fixtures/hal_qnx.c" in file_details
-    assert "[PASS]" in file_details
+    assert re.search(
+        r'<span class="badge"[^>]*><svg\b[^>]*><use href="#i-check"/></svg>\[PASS\]</span>',
+        file_details,
+    )
     assert "19 / 25 lines" in file_details
     assert "QNX-only: 2 / 3" in file_details
     assert "Lockfile baseline: 19 covered lines" in file_details
@@ -410,6 +471,9 @@ def test_html_pass_discloses_unchanged_files_without_rendering_a_table() -> None
          "±0 vs lock"),
         ("cove plan '--file=src/file with spaces.c'", 1, "0 drift lines in the selected scope",
          "±0 vs lock"),
+        ("cove plan --fi unlisted.c", 1, "0 drift lines in the selected scope", "±0 vs lock"),
+        ("cove plan --fil=unlisted.c", 1, "0 drift lines in the selected scope", "±0 vs lock"),
+        ("cove plan --f unlisted.c", 1, "0 drift lines in the selected scope", "±0 vs lock"),
         ("", 2, "0 drift lines in the selected scope", "-1 vs lock"),
     ],
 )
@@ -430,11 +494,14 @@ def test_html_pass_separates_zero_drift_from_measured_coverage(
     assert delta in text
 
 
-def test_cli_html_report_records_the_selected_lock_sha256(tmp_path: Path) -> None:
+def test_cli_html_report_records_the_selected_lock_sha256_and_baseline(
+    changed_lock: Path, tmp_path: Path,
+) -> None:
     report = tmp_path / "report.html"
-    lock = FIXTURES / "coverage.lock"
+    digest = hashlib.sha256(changed_lock.read_bytes()).hexdigest()
+    assert digest != hashlib.sha256((FIXTURES / "coverage.lock").read_bytes()).hexdigest()
     completed = subprocess.run(
-        [sys.executable, "-m", "cove", "plan", "--demo", "--lock", str(lock),
+        [sys.executable, "-m", "cove", "plan", "--demo", "--lock", str(changed_lock),
          "--html", str(report)],
         cwd=ROOT, capture_output=True, text=True, check=False, timeout=15,
         env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
@@ -442,9 +509,10 @@ def test_cli_html_report_records_the_selected_lock_sha256(tmp_path: Path) -> Non
 
     assert completed.returncode == 1, completed.stderr
     assert "HTML report:" in completed.stdout
-    assert f"SHA-256 <code>{hashlib.sha256(lock.read_bytes()).hexdigest()}</code>" in (
-        report.read_text(encoding="utf-8")
-    )
+    text = report.read_text(encoding="utf-8")
+    assert f"SHA-256 <code>{digest}</code>" in text
+    assert 'class="bar-lock" style="left:80%"' in text
+    assert "Lockfile baseline: 20 covered lines" in text
 
 
 def test_html_digest_is_unavailable_if_the_selected_lock_is_unreadable(
@@ -631,6 +699,19 @@ def test_html_demo_replays_the_correct_cached_harvests(build_result, unstable: b
     assert f"--lock={lock}" in args
 
 
+@pytest.mark.parametrize("flag", ["--demo-unstable", "--demo-u", "--demo-"])
+def test_html_header_names_the_unstable_fixture_even_when_harvests_match(flag: str) -> None:
+    result = _drift_result()
+    result = replace(result, repro_command=f"{result.repro_command} {flag}")
+
+    text = render_html(result)
+    meta = text.split('<dl class="meta"', 1)[1].split("</dl>", 1)[0]
+
+    assert "<dd><code>fixtures/harvest_run2_unstable.json</code></dd>" in meta
+    assert "fixtures/harvest_run2.json" not in meta
+    assert _commands(text, "cmd-demo-replay") == result.repro_command
+
+
 @pytest.mark.parametrize("debug_serial", [False, True])
 def test_html_header_lists_only_effective_live_inputs(debug_serial: bool) -> None:
     image = 'build/<serial & debug>.ifs'
@@ -757,7 +838,9 @@ def test_html_unstable_lists_divergences_and_withholds_coverage_and_drift() -> N
     assert "Coverage withheld" in chart and "both harvests" in chart
     drift = text.split('<h2 id="drift">')[1].split("</section>")[0]
     assert '<div class="blocked-note">' in drift
+    assert '<h3 id="inspector-title">Source Drift Inspector</h3>' in drift
     assert "<table" not in drift
+    assert "<caption" not in drift
 
 
 @pytest.fixture(scope="module")
@@ -879,6 +962,45 @@ def test_browser_filters_rows_selects_details_and_copies_file_command(page, tmp_
     expect(inspector).to_be_hidden()
 
 
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_browser_selected_drift_row_stays_distinct_from_hover(page, tmp_path: Path, theme: str) -> None:
+    from playwright.sync_api import expect
+
+    report = tmp_path / "report.html"
+    report.write_text(render_html(_drift_result()), encoding="utf-8")
+    page.emulate_media(color_scheme=theme)
+    page.goto(report.as_uri())
+
+    rows = page.locator("#drift-rows tr")
+    selected, hovered = rows.nth(1), rows.nth(0)
+    selected.click()
+    hovered.hover()
+    expect(selected).to_have_attribute("aria-current", "true")
+    assert hovered.evaluate("(row) => row.matches(':hover')")
+
+    selected_cell = selected.locator("td").first
+    expect(selected_cell).to_have_css("border-inline-start-width", "4px", timeout=1_000)
+    expect(selected_cell).to_have_css("border-inline-start-style", "solid")
+    expect(hovered.locator("td").first).to_have_css("border-inline-start-color", "rgba(0, 0, 0, 0)")
+    marker_color = selected_cell.evaluate("(cell) => getComputedStyle(cell).borderInlineStartColor")
+    panel_color = page.locator('section[aria-labelledby="drift"]').evaluate(
+        "(panel) => getComputedStyle(panel).backgroundColor"
+    )
+    cell_color = selected_cell.evaluate("(cell) => getComputedStyle(cell).backgroundColor")
+
+    def luminance(color: str) -> float:
+        channels = [int(channel) / 255 for channel in re.findall(r"\d+", color)]
+        red, green, blue = (
+            value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+            for value in channels
+        )
+        return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+    for background in (panel_color, cell_color):
+        darker, lighter = sorted((luminance(marker_color), luminance(background)))
+        assert (lighter + 0.05) / (darker + 0.05) >= 3, (theme, marker_color, background)
+
+
 def test_browser_drift_severity_uses_the_approved_colors(page, tmp_path: Path) -> None:
     from playwright.sync_api import expect
 
@@ -920,4 +1042,5 @@ def test_browser_pass_unstable_and_demo_query(page, tmp_path: Path) -> None:
     expect(banner.locator("code.cmd")).to_contain_text("--demo-unstable")
     expect(page.locator("table")).to_have_count(1)
     expect(page.get_by_text("Coverage withheld", exact=True)).to_be_visible()
+    expect(page.get_by_role("heading", name="Source Drift Inspector", exact=True)).to_be_visible()
     expect(page.get_by_text("Drift diff blocked.", exact=True)).to_be_visible()

@@ -19,6 +19,7 @@ Integrate the approved HTML mockup, including the Light/Dark toggle and Cove SVG
 ### Acceptance Criteria
 - [x] Render `DRIFT`, `PASS`, `UNSTABLE`, Light/Dark modes, and the `?demo=1` banner.
 - [x] Address all 12 findings from the independent review of `a34fc38`.
+- [x] Address all seven findings from the independent review of `cfb769e`.
 - [x] Pass `make demo-smoke` and the renderer suite, including Playwright.
 - [ ] Pass `make check-fast` with loopback available.
 - [ ] Obtain independent Astra 6.2 approval of the updated branch.
@@ -37,6 +38,15 @@ Integrate the approved HTML mockup, including the Light/Dark toggle and Cove SVG
 - `make demo-smoke` passed with the four seeded drift classes and the divergent cached harvest. Headless Firefox under `HOME=/home/pancho` exercised the CLI-generated reports and recorded zero console errors, page errors, and external requests.
 - The sandbox denied the TCP socket opened by the auto-loaded pytest plugin. With autoload disabled and the CLI loopback test deselected, `make check-fast` reported 304 passed, 24 skipped, and 1 deselected. The runner tests skipped when their port probe could not open a loopback socket.
 - Git metadata is read-only. The reviewed base stays at `a34fc38` and the round 2 commit is in `.scratch/t008-r2.bundle`. [Round 2 handoff](../../agent_memory/handoffs/wt-t008-final-html-polish-2026-12-09T1527PHT.md)
+
+### Round 3 fixes and verification
+
+- The renderer computes the digest and baseline from one read of the selected lockfile. If the bytes differ from the recorded digest, the report retains that digest and omits the baseline marker.
+- PASS describes the selected scope for abbreviated `--file` flags. Cached metadata names `fixtures/harvest_run2_unstable.json` when an accepted form of `--demo-unstable` selected it, even if both harvests agreed.
+- The selected drift row keeps a 4 px accent bar while another row is hovered. The dimmed UNSTABLE drift panel keeps the Source Drift Inspector heading and blocked explanation without a drift table or caption.
+- The four KPI badges and the per-file PASS badge show their icons alongside their labels. The CLI regression passes a temporary `--lock` and checks its distinct SHA-256, 20 covered lines, and marker at 80%.
+- All 58 renderer tests and 47 socket-free CLI tests passed. `make demo-smoke` passed. Headless Firefox under `HOME=/home/pancho` verified the CLI reports with minimum selected-row contrast of 6.13:1 in Light mode and 5.75:1 in Dark mode and zero console errors, page errors, or external requests.
+- With pytest plugin autoload disabled and the CLI loopback test deselected, `make check-fast` reported 315 passed, 24 runner skips, and 1 deselection. Read-only Git metadata required packaging the commit as `.scratch/t008-r3.bundle`. [Round 3 handoff](../../agent_memory/handoffs/wt-t008-final-html-polish-2026-12-09T1703PHT.md)
 
 ### Out of Scope
 - Changes to `planner.py`, `runner.py`, `__main__.py`, `symbolizer.py`, `qnx_agent/`, or `fixtures/`.
