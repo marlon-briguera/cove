@@ -1,10 +1,10 @@
 # Fleet Status
 
-Updated: 2026-12-09 13:25 PHT
+Updated: 2026-12-09 18:57 PHT
 
 ## Phase
-- **Current Phase:** Step 6 — **T-008 in progress** (`wt/t008-final-html-polish`: Sol 6.2 coding, Astra 6.2 independent read-only reviewer)
-- **Gate 3 Status:** **APPROVED** — User selected Claude Opus 5.5 (`docs/design/mockup-opus-5-5.html`, Light + Dark Mode + SVG Logo) locked as `docs/design/mockup.html`. UX/UI panel updated to include **Astra 6.2** and **Sol 6.2**.
+- **Current Phase:** **ALL 8 TICKETS (`T-001` through `T-008`) COMPLETE & MERGED ON `main`** (0 open worktrees; ready for Human E2E Test, Demo Video, README polish, and Devpost submission!)
+- **Gate 3 Status:** **APPROVED & INTEGRATED** — Claude Opus 5.5 (`docs/design/mockup.html`) integrated into `src/cove/render.py` by **Sol 6.2** and `APPROVED` by **Astra 6.2**.
 - **Locked Product/CLI Name:** `cove`
 - **Hard Boundaries:** Markdown-first for human/AI docs; zero touches to existing Docker containers or KVM VMs; scratch strictly under `.scratch/`.
 
@@ -18,4 +18,4 @@ Updated: 2026-12-09 13:25 PHT
 | **T-005** | *(merged `5b708a9`)* | DeepSeek-V4.1-Flash | `done` | `APPROVED` (Sol 6.2) | QNX 8.0 `/dev/coverage` + `__gcov_dump` spike PASS + `mkifs` |
 | **T-006** | *(merged `3100f9f`)* | DeepSeek-V4.1-Flash | `done` | `APPROVED` (Sol 6.2) | Host QEMU runner, QNX symbolizer, live `--ifs` CLI, `collector_hooks` destructor (275 unit + 3/3 integration) |
 | **T-007** | *(merged `9f24ba5`)* | DeepSeek-V4.1-Flash | `done` | `APPROVED` (Sol 6.2) | Live QNX 8.0 QEMU OMTM suite: `<10s` 4-class drift, 10-run 0 false UNSTABLE, flaky catch, live `[PASS]` roundtrip (303 unit + 9/9 integration) |
-| **T-008** | `wt/t008-final-html-polish` | Sol 6.2 | `in-progress` | `pending` (Astra 6.2) | Final Gate 3 HTML report polish (`docs/design/mockup.html` -> `src/cove/render.py`) |
+| **T-008** | *(merged on `main`)* | Sol 6.2 | `done` | `APPROVED` (Astra 6.2) | Final Gate 3 HTML report polish: Light+Dark toggle, SVG logo/favicon, KPI cards, zero-baseline bar chart, selectable Drift Inspector, `PASS` disclosure, `UNSTABLE` withheld state, `?demo=1` replay (347 unit + 9/9 integration) |

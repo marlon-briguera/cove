@@ -1,6 +1,6 @@
 # T-008 Final HTML Report Polish
 
-- **Status:** `in-progress`
+- **Status:** `done`
 - **Category:** `enhancement`
 - **Type:** `task`
 - **Blocked by:** T-004, Final user-approved `docs/design/mockup.html`
@@ -23,7 +23,7 @@ Integrate the approved HTML mockup, including the Light/Dark toggle and Cove SVG
 - [x] Address all four findings from the independent review of `9c794c4`.
 - [x] Pass `make demo-smoke` and the renderer suite, including Playwright.
 - [x] Pass `make check-fast` with loopback available (`HOME=/home/pancho make check-fast`: `347 passed, 1 skipped in 23.58s`; `HOME=/home/pancho make check-full`: `347 passed, 1 skipped` + `9 passed in 31.99s`).
-- [ ] Obtain independent Astra 6.2 approval of the updated branch.
+- [x] Obtain independent Astra 6.2 approval of the updated branch.
 
 ### Review fixes
 
