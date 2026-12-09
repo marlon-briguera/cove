@@ -312,9 +312,10 @@ main { display: grid; gap: 1rem; padding-block: 1.5rem 3rem; }
 .chip { min-width: 2.5rem; font-family: var(--mono); }
 :is(.chip, .symbol, .badge)[data-tone="fail"] { color: var(--fail); background: var(--fail-bg); }
 :is(.chip, .symbol, .badge)[data-tone="warn"] { color: var(--warn); background: var(--warn-bg); }
-.chip[data-tone]:is([aria-pressed="true"], :hover) {
-  border-color: currentColor; box-shadow: inset 0 0 0 1px currentColor;
-}
+.chip:is([aria-pressed="true"], [data-tone]:hover) { border-color: currentColor; }
+.chip[aria-pressed="true"] { box-shadow: inset 0 0 0 1px currentColor; }
+.chip .icon { display: none; stroke-width: 2.75; }
+.chip[aria-pressed="true"] .icon { display: inline; }
 .table-wrap { margin-top: .75rem; overflow: auto; border: 1px solid var(--border);
               border-radius: 8px; }
 table { width: 100%; border-collapse: collapse; font-size: .875rem; }
@@ -330,7 +331,9 @@ td.qnx { background: var(--qnx-tint); color: var(--indigo); }
 #drift-rows tr:is(:hover, [aria-current="true"]) { background: var(--accent-tint); }
 #drift-rows td:first-child { border-inline-start: 4px solid transparent; }
 #drift-rows tr[aria-current="true"] td:first-child { border-inline-start-color: var(--accent); }
-#drift-rows tr:focus-visible { outline-offset: -2px; }
+.row-inspect { min-width: 1.5rem; min-height: 1.5rem; max-width: 100%; padding: 0; border: 0;
+               background: transparent; color: inherit; text-align: start; cursor: pointer;
+               text-decoration: underline; text-underline-offset: .18em; }
 .inspector { margin-top: .75rem; }
 .inspector-line { display: flex; flex-wrap: wrap; align-items: center;
                   gap: .375rem .75rem; margin-block: .625rem; }
@@ -452,20 +455,10 @@ _SCRIPT = """\
       document.getElementById('cmd-inspector-copy').textContent = 'Copy';
     }
 
-    rows.forEach(row => {
-      const inspect = () => {
-        selectRow(row);
-        status.textContent = 'Showing drift details for ' + row.cells[1].textContent;
-      };
-      row.tabIndex = 0;
-      row.addEventListener('click', inspect);
-      row.addEventListener('keydown', event => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          inspect();
-        }
-      });
-    });
+    rows.forEach(row => row.addEventListener('click', () => {
+      selectRow(row);
+      status.textContent = 'Showing drift details for ' + row.cells[1].textContent;
+    }));
     chips.forEach(chip => chip.addEventListener('click', () => {
       const selected = chip.dataset.filter;
       let shown = 0;
@@ -601,14 +594,15 @@ def _drift_table(result: PlanResult, file_commands: dict[str, tuple[str, str]]) 
     rows = []
     for index, drift in enumerate(result.drifts):
         label, tone = _DRIFT_CLASSES[drift.drift_class]
+        location = _escaped(f"{drift.file}:{drift.line}")
         current = ' aria-current="true"' if index == 0 else ""
         rows.append(
             f'<tr data-class="{_escaped(drift.drift_class)}" '
-            f'data-file-command="{_escaped(file_commands[drift.file][0])}" '
-            f'aria-controls="drift-inspector"{current}>'
+            f'data-file-command="{_escaped(file_commands[drift.file][0])}"{current}>'
             f'<td class="symbol {_escaped(drift.drift_class)}" data-tone="{_escaped(tone)}" '
             f'aria-label="{_escaped(label)}">{_escaped(_SYMBOL[drift.drift_class])}</td>'
-            f"<td><code>{_escaped(drift.file)}:{_escaped(drift.line)}</code></td>"
+            f'<td><button type="button" class="row-inspect" aria-label="Inspect {location}" '
+            f'aria-controls="drift-inspector"><code>{location}</code></button></td>'
             f'<td class="{"qnx" if drift.qnx_only else ""}">{"yes" if drift.qnx_only else "no"}</td>'
             f"<td>{_escaped('n/a' if drift.expected is None else drift.expected)}</td>"
             f"<td>{_escaped('n/a' if drift.observed is None else drift.observed)}</td>"
@@ -820,17 +814,18 @@ def _coverage_chart(result: PlanResult, baselines: dict[str, int]) -> str:
 
 
 def _drift_filters(counts: Counter[str]) -> str:
+    check = _icon("check")
     chips = "".join(
         f'<button class="chip" type="button" data-filter="{_escaped(name)}" '
         f'aria-pressed="false" aria-controls="drift-rows" data-tone="{_escaped(tone)}">'
-        f"{_escaped(f'{label} ({_SYMBOL[name]}) ({counts[name]})')}</button>"
+        f"{check}{_escaped(f'{label} ({_SYMBOL[name]}) ({counts[name]})')}</button>"
         for name, (label, tone) in _DRIFT_CLASSES.items()
     )
     return (
         '<div class="filters" id="drift-filters" role="group" '
         'aria-label="Filter drift by class" hidden>'
         '<button class="chip" type="button" data-filter="all" aria-pressed="true" '
-        f'aria-controls="drift-rows">All ({_escaped(counts.total())})</button>{chips}</div>'
+        f'aria-controls="drift-rows">{check}All ({_escaped(counts.total())})</button>{chips}</div>'
     )
 
 
@@ -881,7 +876,8 @@ def render_html(
     demo_lock = "fixtures/coverage.lock"
     if lock_path is None:
         lock_path = demo_lock if result.demo_mode else "coverage.lock"
-    lock_sha256, baselines = _lock_details(Path(lock_path), result)
+    lock_file = Path(lock_path)
+    lock_sha256, baselines = _lock_details(lock_file, result)
 
     try:
         repro_args = shlex.split(result.repro_command)
@@ -896,9 +892,10 @@ def render_html(
     zero_drift = (
         "0 drift lines in the selected scope"
         if scoped or result.qnx_only_hit != result.qnx_only_lock_hit
-        else "0 drift lines vs coverage.lock"
+        else f"0 drift lines vs {lock_file.name}"
     )
-    plan_fields = ["--demo"] if result.demo_mode else []
+    harvest_flags = ["--demo"] if result.demo_mode else []
+    unstable_flags = ["--demo-unstable"] if demo_unstable else []
     run_inputs: list[tuple[str, object]] = []
     if result.demo_mode:
         run2 = "harvest_run2_unstable.json" if demo_unstable else "harvest_run2.json"
@@ -908,26 +905,26 @@ def render_html(
             value = live.get(field)
             if value is not None:
                 flag = f"--{field}"
-                plan_fields.append(f"{flag}={value}")
+                harvest_flags.append(f"{flag}={value}")
                 run_inputs.append((flag, value))
         if live.get("debug_serial"):
-            plan_fields.append("--debug-serial")
+            harvest_flags.append("--debug-serial")
             run_inputs.append(("--debug-serial", "Enabled"))
     meta = "".join(
         f"<div><dt>{_escaped(label)}</dt><dd><code>{_escaped(value)}</code></dd></div>"
         for label, value in run_inputs
     )
     # "=" keeps a path like "-baseline.lock" a value, not a flag, after copying.
-    apply_command = shlex.join(["cove", "apply", *plan_fields, f"--lock={lock_path}"])
+    apply_command = shlex.join(["cove", "apply", *harvest_flags, f"--lock={lock_path}"])
     undo_command = shlex.join(["cove", "undo", f"--lock={lock_path}"])
     # The CLI already shell-quotes the original argv, including its invocation.
     repro = result.repro_command or "(no reproduction command recorded)"
     demo_repro = result.repro_command if result.demo_mode and "--demo" in repro_args else ""
     if not demo_repro:
         replay_lock = lock_path if result.demo_mode else demo_lock
-        demo_args = ["python3", "-m", "cove", "plan", "--demo", f"--lock={replay_lock}"]
-        if demo_unstable:
-            demo_args.append("--demo-unstable")
+        demo_args = [
+            "python3", "-m", "cove", "plan", "--demo", f"--lock={replay_lock}", *unstable_flags,
+        ]
         demo_repro = shlex.join(demo_args)
     elif unstable and not unstable_flag:
         demo_repro += " --demo-unstable"
@@ -966,7 +963,9 @@ def render_html(
     file_blocks = []
     for index, file in enumerate(file_paths):
         command_id = f"cmd-file-{index}"
-        command = shlex.join(["cove", "plan", *plan_fields, f"--lock={lock_path}", f"--file={file}"])
+        command = shlex.join([
+            "cove", "plan", *harvest_flags, *unstable_flags, f"--lock={lock_path}", f"--file={file}",
+        ])
         file_commands[file] = (command_id, command)
         hint = "Narrows the drift diff to this file."
         if result.verdict == "PASS":

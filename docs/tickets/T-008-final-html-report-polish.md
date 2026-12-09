@@ -20,6 +20,7 @@ Integrate the approved HTML mockup, including the Light/Dark toggle and Cove SVG
 - [x] Render `DRIFT`, `PASS`, `UNSTABLE`, Light/Dark modes, and the `?demo=1` banner.
 - [x] Address all 12 findings from the independent review of `a34fc38`.
 - [x] Address all seven findings from the independent review of `cfb769e`.
+- [x] Address all four findings from the independent review of `9c794c4`.
 - [x] Pass `make demo-smoke` and the renderer suite, including Playwright.
 - [ ] Pass `make check-fast` with loopback available.
 - [ ] Obtain independent Astra 6.2 approval of the updated branch.
@@ -47,6 +48,14 @@ Integrate the approved HTML mockup, including the Light/Dark toggle and Cove SVG
 - The four KPI badges and the per-file PASS badge show their icons alongside their labels. The CLI regression passes a temporary `--lock` and checks its distinct SHA-256, 20 covered lines, and marker at 80%.
 - All 58 renderer tests and 47 socket-free CLI tests passed. `make demo-smoke` passed. Headless Firefox under `HOME=/home/pancho` verified the CLI reports with minimum selected-row contrast of 6.13:1 in Light mode and 5.75:1 in Dark mode and zero console errors, page errors, or external requests.
 - With pytest plugin autoload disabled and the CLI loopback test deselected, `make check-fast` reported 315 passed, 24 runner skips, and 1 deselection. Read-only Git metadata required packaging the commit as `.scratch/t008-r3.bundle`. [Round 3 handoff](../../agent_memory/handoffs/wt-t008-final-html-polish-2026-12-09T1703PHT.md)
+
+### Round 4 fixes and verification
+
+- The demo replay, inspector, and per-file plan commands retain the unstable harvest selection. Apply still parses with its supported options.
+- Only the pressed filter chip shows a checkmark and inset outline. Each drift location is an Inspect button that opens the inspector with Enter or Space. The live suite's HTML parser accepted the six-cell rows with their original location text.
+- The unscoped PASS headline uses the escaped basename of the selected lockfile.
+- The new assertions failed before the renderer changes. All 64 renderer tests and 47 socket-free CLI tests passed after refactoring. `make demo-smoke` passed. Playwright Firefox under `HOME=/home/pancho` covered all four fixes in Light and Dark mode with zero console errors, page errors, or external requests.
+- With pytest plugin autoload disabled and the CLI loopback test deselected, `make check-fast` reported 321 passed, 24 runner skips, and 1 deselection. The commit is packaged in `.scratch/t008-r4.bundle`. [Round 4 handoff](../../agent_memory/handoffs/wt-t008-final-html-polish-2026-12-09T1758PHT.md)
 
 ### Out of Scope
 - Changes to `planner.py`, `runner.py`, `__main__.py`, `symbolizer.py`, `qnx_agent/`, or `fixtures/`.

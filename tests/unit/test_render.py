@@ -15,6 +15,7 @@ from urllib.parse import unquote
 
 import pytest
 
+from cove.__main__ import _parser
 from cove.demo import load_demo_harvests
 from cove.models import (
     DivergenceItem,
@@ -418,7 +419,10 @@ def test_html_drift_filters_map_to_rows_and_keep_the_six_cell_contract() -> None
         ("all", "true"), ("never-hit-qnx-only", "false"), ("newly-uncovered", "false"),
         ("covered-but-expected-zero", "false"), ("stale", "false"),
     ]
-    assert re.findall(r'<button class="chip"[^>]*>(.*?)</button>', text) == [
+    assert [
+        re.sub(r"<[^>]+>", "", chip)
+        for chip in re.findall(r'<button class="chip"[^>]*>(.*?)</button>', text)
+    ] == [
         "All (4)", "Never-Hit QNX-Only (!) (1)", "Newly Uncovered (-) (1)",
         "Covered-But-Expected-Zero (+) (1)", "Stale (~) (1)",
     ]
@@ -426,6 +430,8 @@ def test_html_drift_filters_map_to_rows_and_keep_the_six_cell_contract() -> None
     assert len(rows) == len(result.drifts)
     for (drift_class, row), drift in zip(rows, result.drifts, strict=True):
         assert drift_class == drift.drift_class
+        location = html.escape(f"{drift.file}:{drift.line}", quote=True)
+        assert f'<td><button type="button" class="row-inspect" aria-label="Inspect {location}"' in row
         cells = [
             html.unescape(re.sub(r"<[^>]+>", "", cell))
             for cell in re.findall(r"<td\b[^>]*>(.*?)</td>", row, re.DOTALL)
@@ -492,6 +498,16 @@ def test_html_pass_separates_zero_drift_from_measured_coverage(
     assert "Coverage matches the lockfile" not in verdict
     assert f"QNX-only coverage: 50.0% ({(1 - lock_hit) * 50:+.1f} pp vs lock)" in verdict
     assert delta in text
+
+
+@pytest.mark.parametrize(("name", "escaped_name"), [
+    ("custom.lock", "custom.lock"), ("base<&>.lock", "base&lt;&amp;&gt;.lock"),
+])
+def test_html_pass_headline_names_the_selected_lockfile(name: str, escaped_name: str) -> None:
+    text = render_html(_pass_result(), lock_path=f"baselines/{name}")
+    headline = text.split('id="verdict-title">', 1)[1].split("</h1>", 1)[0]
+
+    assert headline.endswith(f" 0 drift lines vs {escaped_name}")
 
 
 def test_cli_html_report_records_the_selected_lock_sha256_and_baseline(
@@ -574,6 +590,8 @@ def test_html_report_escapes_paths_source_lines_and_commands() -> None:
     assert html.escape(lock_path, quote=True) in text
     assert html.escape(hostile.lock_sha256, quote=True) in text
     assert f'aria-label="{html.escape(hostile.files[0].file, quote=True)}"' in text
+    location = html.escape(f"{hostile.drifts[0].file}:7", quote=True)
+    assert f'aria-label="Inspect {location}"' in text
     assert shlex.split(_commands(text, "cmd-file-0")) == [
         "cove", "plan", "--demo", f"--lock={lock_path}", f"--file={hostile.files[0].file}"
     ]
@@ -710,6 +728,30 @@ def test_html_header_names_the_unstable_fixture_even_when_harvests_match(flag: s
     assert "<dd><code>fixtures/harvest_run2_unstable.json</code></dd>" in meta
     assert "fixtures/harvest_run2.json" not in meta
     assert _commands(text, "cmd-demo-replay") == result.repro_command
+
+
+def test_html_replay_commands_preserve_unstable_harvest_selection() -> None:
+    result = _drift_result()
+    text = render_html(replace(result, repro_command=f"{result.repro_command} --demo-u"))
+    parser = _parser()
+    unstable = {}
+    for element_id in ("cmd-demo-replay", "cmd-inspector", "cmd-file-0"):
+        argv = shlex.split(_commands(text, element_id))
+        args = parser.parse_args(argv[argv.index("cove") + 1 :])
+        assert args.command == "plan" and args.demo is True
+        unstable[element_id] = args.demo_unstable
+
+    assert unstable == {"cmd-demo-replay": True, "cmd-inspector": True, "cmd-file-0": True}
+    apply = parser.parse_args(shlex.split(_commands(text, "cmd-apply"))[1:])
+    assert apply.command == "apply" and apply.demo is True
+
+
+def test_html_unstable_verdict_preserves_the_unstable_option_in_file_plans() -> None:
+    result = replace(_unstable_result(), files=_drift_result().files)
+    text = render_html(result)
+
+    args = _parser().parse_args(shlex.split(_commands(text, "cmd-file-0"))[1:])
+    assert args.demo_unstable is True
 
 
 @pytest.mark.parametrize("debug_serial", [False, True])
@@ -913,7 +955,10 @@ def test_browser_filters_rows_selects_details_and_copies_file_command(page, tmp_
 
     result = _drift_result()
     second = replace(result.drifts[1], file="src/another '<file>'.c", source_text="a < b && c")
-    result = replace(result, drifts=(result.drifts[0], second, *result.drifts[2:]))
+    result = replace(
+        result, drifts=(result.drifts[0], second, *result.drifts[2:]),
+        repro_command=f"{result.repro_command} --demo-u",
+    )
     lock = str(FIXTURES / "coverage.lock")
     report = tmp_path / "report.html"
     report.write_text(render_html(result, lock_path=lock), encoding="utf-8")
@@ -945,13 +990,18 @@ def test_browser_filters_rows_selects_details_and_copies_file_command(page, tmp_
     copy.click()
     expect(copy).to_contain_text("Copied")
     assert shlex.split(page.evaluate("navigator.clipboard.readText()")) == [
-        "cove", "plan", "--demo", f"--lock={lock}", f"--file={second.file}",
+        "cove", "plan", "--demo", "--demo-unstable", f"--lock={lock}", f"--file={second.file}",
     ]
-    rows.nth(2).press("Enter")
+    stale = rows.nth(2).get_by_role("button", name="Inspect fixtures/hal_qnx.c:999", exact=True)
+    stale.press("Enter", timeout=1_000)
     expect(inspector).to_contain_text("fixtures/hal_qnx.c:999")
-    rows.nth(3).press("Space")
+    missed = rows.nth(3).get_by_role("button", name="Inspect fixtures/hal_qnx.c:57", exact=True)
+    page.keyboard.press("Tab")
+    expect(missed).to_be_focused()
+    missed.press("Space")
     expect(inspector).to_contain_text("fixtures/hal_qnx.c:57")
     expect(rows.nth(3)).to_have_attribute("aria-current", "true")
+    expect(rows.nth(3)).to_have_js_property("tabIndex", -1)
 
     subset = tmp_path / "subset.html"
     subset.write_text(render_html(replace(result, drifts=result.drifts[:1])), encoding="utf-8")
@@ -960,6 +1010,31 @@ def test_browser_filters_rows_selects_details_and_copies_file_command(page, tmp_
     expect(rows.filter(visible=True)).to_have_count(0)
     expect(page.get_by_text("No drift items in this class.")).to_be_visible()
     expect(inspector).to_be_hidden()
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_browser_pressed_drift_filter_stays_distinct_from_hover(page, tmp_path: Path, theme: str) -> None:
+    from playwright.sync_api import expect
+
+    report = tmp_path / "report.html"
+    report.write_text(render_html(_drift_result()), encoding="utf-8")
+    page.emulate_media(color_scheme=theme)
+    page.goto(report.as_uri())
+
+    filters = page.get_by_role("group", name="Filter drift by class")
+    selected = filters.get_by_role("button", name="Newly Uncovered (-) (1)", exact=True)
+    hovered = filters.get_by_role("button", name="Never-Hit QNX-Only (!) (1)", exact=True)
+    selected.click()
+    hovered.hover()
+    expect(selected).to_have_attribute("aria-pressed", "true")
+    expect(hovered).to_have_attribute("aria-pressed", "false")
+    assert hovered.evaluate("(chip) => chip.matches(':hover')")
+
+    expect(selected.locator('svg:has(use[href="#i-check"])')).to_be_visible(timeout=1_000)
+    expect(filters.locator("svg:visible")).to_have_count(1)
+    assert selected.evaluate("(chip) => getComputedStyle(chip).boxShadow") != hovered.evaluate(
+        "(chip) => getComputedStyle(chip).boxShadow"
+    )
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
@@ -1024,8 +1099,11 @@ def test_browser_pass_unstable_and_demo_query(page, tmp_path: Path) -> None:
 
     report = tmp_path / "pass.html"
     passed = replace(_pass_result(), files=(FileSummary("fixtures/hal_qnx.c", 19, 25, 2, 3, 0),))
-    report.write_text(render_html(passed, lock_path=str(FIXTURES / "coverage.lock")), encoding="utf-8")
+    lock = tmp_path / "custom.lock"
+    shutil.copyfile(FIXTURES / "coverage.lock", lock)
+    report.write_text(render_html(passed, lock_path=str(lock)), encoding="utf-8")
     page.goto(report.as_uri())
+    expect(page.get_by_role("heading", name="[PASS] 0 drift lines vs custom.lock")).to_be_visible(timeout=1_000)
     banner = page.locator("#demo-banner")
     expect(banner).to_be_hidden()
     page.get_by_text("1 unchanged file", exact=True).click()
