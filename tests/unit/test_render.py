@@ -8,6 +8,7 @@ import shutil
 import subprocess
 from dataclasses import replace
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 
@@ -160,13 +161,198 @@ def test_cli_unstable_blocks_the_diff_and_lists_every_divergence() -> None:
 def test_html_report_is_self_contained_and_zero_dependency() -> None:
     text = render_html(_drift_result())
 
-    lowered = text.lower()
     assert text.startswith("<!DOCTYPE html>")
-    assert "<link" not in lowered
-    assert "<script src" not in lowered
-    assert "http://" not in text and "https://" not in text
-    assert "@import" not in lowered
-    assert re.search(r'(src|href)="(https?:)?//', text) is None
+    links = re.findall(r"<link\b[^>]*>", text, re.IGNORECASE)
+    assert len(links) == 1
+    assert 'rel="icon"' in links[0]
+    icon_urls = re.findall(r'(?:href|data-light|data-dark)="([^"]+)"', links[0])
+    assert len(icon_urls) == 3
+    for icon_url in icon_urls:
+        prefix, _, encoded = icon_url.partition(",")
+        assert prefix == "data:image/svg+xml"
+        svg = unquote(encoded)
+        assert svg.startswith("<svg ")
+        assert svg.count('xmlns="http://www.w3.org/2000/svg"') == 1
+        assert not re.search(
+            r"https?://|@import|(?:src|href)\s*=", svg.replace(
+                'xmlns="http://www.w3.org/2000/svg"', "", 1
+            ), re.IGNORECASE,
+        )
+
+    assert re.search(r"<script\b[^>]*\bsrc\s*=", text, re.IGNORECASE) is None
+    assert re.search(r"https?://|@import", text, re.IGNORECASE) is None
+    assert re.search(r"""(?:src|href)\s*=\s*['"]//""", text, re.IGNORECASE) is None
+
+
+def test_html_theme_controls_and_cove_mark_match_the_offline_favicon() -> None:
+    text = render_html(_drift_result())
+
+    assert "light-dark(#F8FAFC, #0B1120)" in text
+    assert ':root[data-theme="light"]' in text
+    assert ':root[data-theme="dark"]' in text
+    assert "(prefers-color-scheme: dark)" in text
+    for theme in ("light", "dark"):
+        assert re.search(rf'data-theme-btn="{theme}" aria-pressed="(?:true|false)"', text)
+    assert 'aria-label="Color theme"' in text
+    assert '--logo-tide:' in text
+    assert '<svg class="logo" viewBox="0 0 32 32" aria-hidden="true"' in text
+    assert re.search(r"<svg\b[^>]*\bxmlns=", text) is None
+    assert '<span class="brand-name">Cove</span>' in text
+    favicon = re.search(r'<link\b[^>]*href="data:image/svg\+xml,([^"]+)"', text)
+    assert favicon is not None
+    svg = unquote(favicon.group(1))
+    assert "(prefers-color-scheme: dark)" in svg
+    for path in ("M7 6V16A9 9 0 0 0 25 16V6", "M12 11H20M12 17H20"):
+        assert f'd="{path}"' in text and f'd="{path}"' in svg
+
+
+def test_html_stored_theme_is_applied_before_styles_when_available() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is required to execute the embedded report script")
+
+    text = render_html(_pass_result())
+    script = re.search(r'<script id="theme-init">\n(.*?)</script>', text, re.DOTALL)
+    assert script is not None and script.end() < text.index("<style>")
+    harness = (
+        "const init = new Function(" + json.dumps(script.group(1)) + ");\n"
+        "function run(saved) {\n"
+        "  globalThis.document = { documentElement: { dataset: {} } };\n"
+        "  globalThis.localStorage = { getItem(key) {\n"
+        "    if (saved === 'denied') { throw Error('storage denied'); }\n"
+        "    return key === 'cove-theme' ? saved : null;\n"
+        "  } };\n"
+        "  init();\n"
+        "  return document.documentElement.dataset.theme || null;\n"
+        "}\n"
+        "process.stdout.write(JSON.stringify("
+        "['light', 'dark', 'denied', 'system', null].map(run)));\n"
+    )
+    completed = subprocess.run([node, "-e", harness], capture_output=True, text=True)
+    assert completed.returncode == 0, completed.stderr
+    assert json.loads(completed.stdout) == ["light", "dark", None, None, None]
+
+
+@pytest.mark.parametrize(
+    ("build_result", "verdict", "confirmation", "drift_value"),
+    [
+        (_drift_result, "DRIFT", "Run 1 = Run 2", "4"),
+        (_unstable_result, "UNSTABLE", "Run 1 ≠ Run 2", "Blocked"),
+        (_pass_result, "PASS", "Run 1 = Run 2", "0"),
+    ],
+)
+def test_html_uses_the_actual_verdict_harvest_and_four_kpis(
+    build_result, verdict: str, confirmation: str, drift_value: str
+) -> None:
+    digest = "f3" * 32
+    text = render_html(replace(build_result(), lock_sha256=digest))
+
+    assert f"[{verdict}]" in text
+    assert "data-state-btn" not in text and "Mockup preview" not in text
+    assert confirmation in text
+    cards = re.findall(r'<li class="kpi">(.*?)</li>', text, re.DOTALL)
+    assert len(cards) == 4
+    for card, label in zip(cards, (
+        "QNX-Only Hit", "Drift Items", "Dual-Harvest Status", "Lockfile Baseline"
+    ), strict=True):
+        assert f"<h3>{label}</h3>" in card
+    assert f">{drift_value}<" in cards[1]
+    assert confirmation in cards[2]
+    assert digest in cards[3]
+    if verdict == "DRIFT":
+        assert "66.7%" in cards[0] and "+33.3 pp" in cards[0]
+        title = text.split('id="verdict-title">', 1)[1].split("</h1>", 1)[0]
+        assert "QNX-only coverage" in title
+        assert "66.7%" in title and "+33.3 pp" in title
+
+
+def test_html_chart_uses_one_zero_based_scale_and_plan_files_only() -> None:
+    result = replace(
+        _drift_result(),
+        files=(
+            FileSummary("src/reader.c", 12, 20, 0, 0, 2),
+            FileSummary("src/writer.c", 0, 10, 0, 0, 0),
+        ),
+        drifts=(
+            DriftItem("newly-uncovered", "src/reader.c", 3, 1, 0, False, ""),
+            DriftItem("stale", "src/reader.c", 23, 9, None, False, ""),
+        ),
+    )
+    text = render_html(result)
+    chart = text.split('<h2 id="coverage">')[1].split("</section>", 1)[0]
+
+    assert re.search(r'class="axis-tick" style="left:0%">0</span>', chart)
+    assert re.search(r'class="axis-tick" style="left:100%">20</span>', chart)
+    assert chart.count('class="bar-row"') == len(result.files)
+    for index, file, total_width, covered_width, marker in (
+        (0, "src/reader.c", "100%", "60%", "65%"),
+        (1, "src/writer.c", "50%", "0%", "0%"),
+    ):
+        row = chart.split('class="bar-row"')[index + 1].split("</li>", 1)[0]
+        assert file in row
+        assert f'class="bar-total" style="width:{total_width}"' in row
+        assert f'class="bar-cov" style="width:{covered_width}"' in row
+        assert f'class="bar-lock" style="left:{marker}"' in row
+        assert f'tabindex="0" role="img" aria-label="{file}"' in row
+        assert f'aria-describedby="bar-tip-{index}"' in row
+        assert f'id="bar-tip-{index}" class="tip" role="tooltip"' in row
+    assert "Lockfile baseline estimate" in chart
+    assert "fixtures/hal_qnx.c" not in chart
+
+
+def test_html_chart_handles_empty_results_and_zero_executable_lines() -> None:
+    empty = render_html(_pass_result())
+    assert "No file coverage to chart." in empty
+    assert 'class="bar-row"' not in empty
+
+    result = replace(_pass_result(), files=(FileSummary("src/empty.c", 0, 0, 0, 0, 0),))
+    populated = render_html(result)
+    assert 'class="bar-total" style="width:0%"' in populated
+    assert 'class="bar-cov" style="width:0%"' in populated
+
+
+def test_html_drift_filters_map_to_rows_and_keep_the_six_cell_contract() -> None:
+    result = _drift_result()
+    text = render_html(result)
+
+    filters = re.findall(r'data-filter="([^"]+)" aria-pressed="([^"]+)"', text)
+    assert filters == [
+        ("all", "true"), ("never-hit-qnx-only", "false"), ("newly-uncovered", "false"),
+        ("covered-but-expected-zero", "false"), ("stale", "false"),
+    ]
+    assert re.findall(r'<button class="chip"[^>]*>(.*?)</button>', text) == [
+        "All (4)", "Never-Hit QNX-Only (!) (1)", "Newly Uncovered (-) (1)",
+        "Covered-But-Expected-Zero (+) (1)", "Stale (~) (1)",
+    ]
+    rows = re.findall(r'<tr data-class="([^"]+)">(.*?)</tr>', text, re.DOTALL)
+    assert len(rows) == len(result.drifts)
+    for (drift_class, row), drift in zip(rows, result.drifts, strict=True):
+        assert drift_class == drift.drift_class
+        cells = [
+            html.unescape(re.sub(r"<[^>]+>", "", cell))
+            for cell in re.findall(r"<td\b[^>]*>(.*?)</td>", row, re.DOTALL)
+        ]
+        assert cells == [
+            DRIFT_SYMBOLS[drift_class], f"{drift.file}:{drift.line}",
+            "yes" if drift.qnx_only else "no",
+            str(drift.expected) if drift.expected is not None else "n/a",
+            str(drift.observed) if drift.observed is not None else "n/a",
+            drift.source_text,
+        ]
+
+
+def test_html_pass_discloses_unchanged_files_without_rendering_a_table() -> None:
+    result = replace(
+        _pass_result(),
+        files=(FileSummary("src/unchanged.c", 3, 4, 0, 0, 0),),
+    )
+    text = render_html(result)
+
+    assert "<table" not in text and "Four drift classes:" not in text
+    assert not re.search(r'<button\b[^>]*\bdata-filter=', text)
+    drift = text.split('<h2 id="drift">')[1].split("</section>", 1)[0]
+    assert re.search(r'<details class="unchanged">\s*<summary>.*unchanged file', drift)
+    assert "src/unchanged.c" in drift.split("</summary>", 1)[1]
 
 
 def test_html_report_escapes_paths_source_lines_and_commands() -> None:
@@ -191,17 +377,26 @@ def test_html_report_escapes_paths_source_lines_and_commands() -> None:
                 source_text='if (x < 1) puts("</code><script>alert(\'xss\')</script>");',
             ),
         ),
-        files=(),
+        files=(FileSummary('src/<script>alert("path")</script>.c', 0, 1, 0, 1, 1),),
         repro_command='cove plan --file "<script>alert(1)</script>"',
+        lock_sha256='"><script>alert("hash")</script>',
     )
 
-    text = render_html(hostile)
+    lock_path = '"><svg onload="alert(1)"> &.lock'
+    text = render_html(hostile, lock_path=lock_path)
 
     assert "<script>alert" not in text
     assert "&lt;script&gt;alert(" in text
     assert "src/&lt;script&gt;alert(&quot;path&quot;)&lt;/script&gt;.c" in text
     assert "&quot;&lt;/code&gt;&lt;script&gt;" in text
     assert "cove plan --file &quot;&lt;script&gt;" in text
+    assert "<svg onload=" not in text
+    assert html.escape(lock_path, quote=True) in text
+    assert html.escape(hostile.lock_sha256, quote=True) in text
+    assert f'aria-label="{html.escape(hostile.files[0].file, quote=True)}"' in text
+    assert shlex.split(_commands(text, "cmd-file-0")) == [
+        "cove", "plan", "--demo", f"--lock={lock_path}", f"--file={hostile.files[0].file}"
+    ]
 
 
 def test_html_report_embeds_copyable_repro_apply_and_undo_commands() -> None:
@@ -390,4 +585,9 @@ def test_html_unstable_lists_divergences_and_withholds_the_drift_table() -> None
     assert "run 1: 0 hits" in text
     assert "run 2: 1 hit" in text
     assert "drift diff blocked" in text.lower()
-    assert "<table" not in text.split("<h2 id=\"drift\">")[1].split("</section>")[0]
+    assert text.count("<table>") == 1
+    assert "<caption>Dual-harvest divergence</caption>" in text
+    assert "Four drift classes:" not in text
+    drift = text.split('<h2 id="drift">')[1].split("</section>")[0]
+    assert '<div class="blocked-note">' in drift
+    assert "<table" not in drift
