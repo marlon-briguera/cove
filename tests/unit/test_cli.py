@@ -487,9 +487,8 @@ def test_plan_ifs_runs_a_dual_harvest_and_exits_one_on_drift(
     assert html.exists()
     report = html.read_text(encoding="utf-8")
     # The demo banner exists but must stay hidden in a live report.
-    assert 'id="demo-banner"' in report and " hidden>" in report
-    assert "cove plan --demo" not in report
-    assert "--demo" not in report.split("repro:", 1)[-1].split("</code>", 1)[0]
+    assert re.search(r'<div id="demo-banner"[^>]* hidden>', report)
+    assert "--demo" not in shlex.split(_commands(report, "cmd-repro"))
 
 
 def test_plan_ifs_reports_unstable_when_the_two_runs_disagree(
@@ -929,16 +928,22 @@ def test_generated_report_commands_replay_through_the_cli_parser(
 
     parser = _parser()
     ids = re.findall(r'<code id="(cmd-[^"]+)" class="cmd">', text)
-    assert {"cmd-repro", "cmd-apply"} <= set(ids), ids
+    assert {"cmd-repro", "cmd-apply", "cmd-demo-replay", "cmd-inspector"} <= set(ids), ids
     assert any(element_id.startswith("cmd-file-") for element_id in ids), ids
     for element_id in ids:
         command = _commands(text, element_id)
         if element_id == "cmd-undo":
             continue  # undo replays no live knobs
+        flags = shlex.split(command)
+        tokens = flags[3:] if flags[:3] == ["python3", "-m", "cove"] else flags[1:]
+        args = parser.parse_args(tokens)
+        if element_id == "cmd-demo-replay":
+            assert args.command == "plan" and args.demo and args.ifs is None
+            assert args.lock == "fixtures/coverage.lock"
+            continue
         # Presence matters: an omitted flag still parses to the same defaults, so
         # only these two assertions catch a replay that silently dropped a knob.
         # cmd-repro is space-separated, the generated commands use `=`.
-        flags = shlex.split(command)
         assert any(token.startswith("--transport") for token in flags), (
             element_id,
             command,
@@ -947,13 +952,6 @@ def test_generated_report_commands_replay_through_the_cli_parser(
             element_id,
             command,
         )
-        # Replay as the CLI would, dropping the "cove" or "python3 -m cove" head.
-        tokens = flags
-        if tokens[:1] == ["python3"]:
-            tokens = tokens[3:]
-        else:
-            tokens = tokens[1:]
-        args = parser.parse_args(tokens)
         assert args.ifs == str(ifs), (element_id, command)
         assert args.transport == "ser1", (element_id, command)
         assert args.timeout == 15, (element_id, command)

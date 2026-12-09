@@ -5,9 +5,10 @@ from __future__ import annotations
 import html
 import shlex
 from collections import Counter
+from pathlib import Path
 from urllib.parse import quote
 
-from cove.models import DivergenceItem, DriftItem, PlanResult
+from cove.models import DivergenceItem, DriftItem, PlanResult, load_lockfile, sha256_file
 
 _SYMBOL = {
     "newly-uncovered": "-",
@@ -15,11 +16,11 @@ _SYMBOL = {
     "stale": "~",
     "never-hit-qnx-only": "!",
 }
-_FILTER_LABELS = {
-    "never-hit-qnx-only": "Never-Hit QNX-Only",
-    "newly-uncovered": "Newly Uncovered",
-    "covered-but-expected-zero": "Covered-But-Expected-Zero",
-    "stale": "Stale",
+_DRIFT_CLASSES = {
+    "never-hit-qnx-only": ("Never-Hit QNX-Only", "fail"),
+    "newly-uncovered": ("Newly Uncovered", "fail"),
+    "covered-but-expected-zero": ("Covered-But-Expected-Zero", "warn"),
+    "stale": ("Stale", "warn"),
 }
 
 
@@ -167,6 +168,7 @@ code, .mono { font-family: var(--mono); overflow-wrap: anywhere; }
 .demo-banner { background: var(--warn-bg); color: var(--warn); border-bottom: 2px solid; }
 .demo-inner { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1.25rem;
               padding-block: .75rem; font-size: .875rem; }
+.demo-inner .action { flex: 1 1 24rem; padding-block: 0; }
 .demo-title { display: inline-flex; align-items: center; gap: .5rem;
               font: 800 .875rem/1.3 var(--mono); letter-spacing: .05em; }
 .topbar { background: var(--bar); border-bottom: 1px solid var(--border); }
@@ -239,6 +241,12 @@ main { display: grid; gap: 1rem; padding-block: 1.5rem 3rem; }
 .kpi, .panel { min-width: 0; background: var(--surface); border: 1px solid var(--border); }
 .kpi { display: grid; align-content: start; gap: .5rem; padding: 1.125rem 1.25rem;
        border-radius: 12px; }
+.card-heading { display: flex; flex-wrap: wrap; align-items: center; gap: .375rem .75rem; }
+.kpi .card-heading { justify-content: space-between; }
+.badge { display: inline-flex; padding: .125rem .5rem; border: 1px solid;
+         border-radius: 6px; background: var(--slate-soft); color: var(--ink-2);
+         font: 700 .75rem/1.5 var(--mono); }
+.badge[data-tone="pass"] { color: var(--pass); background: var(--pass-bg); }
 .kpi h3, .bar-value { color: var(--ink-2); }
 .kpi-value { font-size: 1.75rem; font-weight: 700; line-height: 1.15;
              letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
@@ -301,9 +309,11 @@ main { display: grid; gap: 1rem; padding-block: 1.5rem 3rem; }
 
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-block: 1rem; }
 .chip { min-width: 2.5rem; font-family: var(--mono); }
-.chip:where([data-filter="never-hit-qnx-only"]) { color: var(--fail); }
-.chip:where([data-filter="newly-uncovered"], [data-filter="stale"]) { color: var(--warn); }
-.chip:where([data-filter="covered-but-expected-zero"]) { color: var(--pass); }
+:is(.chip, .symbol, .badge)[data-tone="fail"] { color: var(--fail); background: var(--fail-bg); }
+:is(.chip, .symbol, .badge)[data-tone="warn"] { color: var(--warn); background: var(--warn-bg); }
+.chip[data-tone]:is([aria-pressed="true"], :hover) {
+  border-color: currentColor; box-shadow: inset 0 0 0 1px currentColor;
+}
 .table-wrap { margin-top: .75rem; overflow: auto; border: 1px solid var(--border);
               border-radius: 8px; }
 table { width: 100%; border-collapse: collapse; font-size: .875rem; }
@@ -314,14 +324,22 @@ th { background: var(--slate-soft); color: var(--ink-2); font-weight: 600; }
 td { font-variant-numeric: tabular-nums; }
 td code { white-space: pre-wrap; }
 td.qnx { background: var(--qnx-tint); color: var(--indigo); }
-.symbol { font: 800 .9375rem/1.4 var(--mono); color: var(--warn); }
-.never-hit-qnx-only { color: var(--fail); }
-.covered-but-expected-zero { color: var(--pass); }
+.symbol { font: 800 .9375rem/1.4 var(--mono); }
+#drift-rows tr { cursor: pointer; }
+#drift-rows tr:is(:hover, [aria-current="true"]) { background: var(--accent-tint); }
+#drift-rows tr:focus-visible { outline-offset: -2px; }
+.inspector { margin-top: .75rem; }
+.inspector-line { display: flex; flex-wrap: wrap; align-items: center;
+                  gap: .375rem .75rem; margin-block: .625rem; }
+.inspector-source { margin: 0; padding: .5rem .75rem; border-radius: 8px;
+                    background: var(--slate-soft); white-space: pre-wrap; }
 .blocked-note { display: flex; align-items: start; gap: .625rem; padding: .875rem 1rem;
                 margin-top: .75rem; border: 1px dashed var(--border-strong);
-                border-radius: 8px; background: var(--slate-soft); color: var(--ink-3); }
+                border-radius: 8px; background: var(--surface); color: var(--ink); }
 .blocked-note .icon { margin-top: .25rem; }
-.blocked-note strong { color: var(--ink-2); }
+.blocked-note strong { display: block; }
+.withheld { background: var(--slate-soft); }
+.withheld > h2 { color: var(--ink-3); }
 .unchanged { margin-top: .75rem; padding: .5rem .875rem; border: 1px solid var(--border-strong);
              border-radius: 8px; }
 .unchanged summary { min-height: 1.5rem; cursor: pointer; font-weight: 600; }
@@ -371,32 +389,33 @@ _SCRIPT = """\
   const root = document.documentElement;
   const theme = document.getElementById('theme');
   if (root && theme) {
-    const system = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    const darkQuery = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia('(prefers-color-scheme: dark)') : null;
-    const icon = document.getElementById('cove-icon');
-    const systemIcon = icon.getAttribute('href');
+    const systemTheme = () => darkQuery && darkQuery.matches ? 'dark' : 'light';
+    const favicon = document.getElementById('favicon');
+    const themeColor = document.getElementById('theme-color');
     const buttons = theme.querySelectorAll('button[data-theme-btn]');
     const syncTheme = () => {
-      const override = root.dataset.theme;
-      const active = override || (system && system.matches ? 'dark' : 'light');
+      const active = root.dataset.theme || systemTheme();
       buttons.forEach(button => {
         button.setAttribute('aria-pressed', String(button.dataset.themeBtn === active));
       });
-      icon.setAttribute('href', override ? icon.dataset[override] : systemIcon);
+      if (favicon) { favicon.setAttribute('href', favicon.dataset[active]); }
+      if (themeColor) { themeColor.setAttribute('content', active === 'dark' ? '#0F172A' : '#FFFFFF'); }
     };
-    buttons.forEach(button => {
-      button.addEventListener('click', () => {
-        root.dataset.theme = button.dataset.themeBtn;
-        try {
-          if (typeof localStorage !== 'undefined') {
-            localStorage.setItem('cove-theme', root.dataset.theme);
-          }
-        } catch (_) { /* The current page still uses the selected theme. */ }
-        syncTheme();
-      });
-    });
-    if (system && typeof system.addEventListener === 'function') {
-      system.addEventListener('change', syncTheme);
+    function setTheme(next) {
+      const followsSystem = next === systemTheme();
+      if (followsSystem) { delete root.dataset.theme; }
+      else { root.dataset.theme = next; }
+      try {
+        if (followsSystem) { localStorage.removeItem('cove-theme'); }
+        else { localStorage.setItem('cove-theme', next); }
+      } catch (_) { /* The current page still uses the selected theme. */ }
+      syncTheme();
+    }
+    buttons.forEach(button => button.addEventListener('click', () => setTheme(button.dataset.themeBtn)));
+    if (darkQuery && typeof darkQuery.addEventListener === 'function') {
+      darkQuery.addEventListener('change', syncTheme);
     }
     syncTheme();
     theme.hidden = false;
@@ -407,15 +426,57 @@ _SCRIPT = """\
     const chips = filters.querySelectorAll('button[data-filter]');
     const rows = document.querySelectorAll('#drift-rows tr[data-class]');
     const empty = document.getElementById('no-filter-results');
+    const inspector = document.getElementById('drift-inspector');
+    let currentRow = rows[0];
+
+    function selectRow(row) {
+      currentRow?.removeAttribute('aria-current');
+      currentRow = row;
+      inspector.hidden = !row;
+      if (!row) { return; }
+      row.setAttribute('aria-current', 'true');
+      const [symbol, location, , expected, observed, source] = row.cells;
+      const badge = document.getElementById('inspector-class');
+      badge.dataset.tone = symbol.dataset.tone;
+      badge.textContent = symbol.getAttribute('aria-label');
+      document.getElementById('inspector-location').textContent = location.textContent;
+      document.getElementById('inspector-expected').textContent = expected.textContent;
+      document.getElementById('inspector-observed').textContent = observed.textContent;
+      document.getElementById('inspector-source').textContent =
+        source.textContent || 'No source available for this line.';
+      document.getElementById('cmd-inspector').textContent =
+        document.getElementById(row.dataset.fileCommand).textContent;
+      document.getElementById('cmd-inspector-copy').textContent = 'Copy';
+    }
+
+    rows.forEach(row => {
+      const inspect = () => {
+        selectRow(row);
+        status.textContent = 'Showing drift details for ' + row.cells[1].textContent;
+      };
+      row.tabIndex = 0;
+      row.addEventListener('click', inspect);
+      row.addEventListener('keydown', event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          inspect();
+        }
+      });
+    });
     chips.forEach(chip => chip.addEventListener('click', () => {
       const selected = chip.dataset.filter;
       let shown = 0;
+      let firstShown;
       chips.forEach(button => button.setAttribute('aria-pressed', String(button === chip)));
       rows.forEach(row => {
         row.hidden = selected !== 'all' && row.dataset.class !== selected;
-        if (!row.hidden) { shown++; }
+        if (!row.hidden) {
+          shown++;
+          firstShown ??= row;
+        }
       });
       empty.hidden = shown > 0;
+      if (!currentRow || currentRow.hidden) { selectRow(firstShown); }
       status.textContent = shown + (shown === 1 ? ' drift item shown' : ' drift items shown');
     }));
     filters.hidden = false;
@@ -515,12 +576,16 @@ def _command_block(
     hint: str,
     *,
     disabled: bool = False,
+    verdict: str | None = None,
 ) -> str:
     element_id = _escaped(element_id)
     disabled_attr = " disabled" if disabled else ""
+    heading = f'<h3 id="{element_id}-title">{_escaped(title)}</h3>'
+    if verdict:
+        heading = f'<div class="card-heading">{heading}{_status_badge(verdict)}</div>'
+    detail = f"<p>{_escaped(hint)}</p>" if hint else ""
     return (
-        f'<div class="action"><h3 id="{element_id}-title">{_escaped(title)}</h3>\n'
-        f"<p>{_escaped(hint)}</p>"
+        f'<div class="action">{heading}\n{detail}'
         f'<div class="action-command"><code id="{element_id}" class="cmd">'
         f"{_escaped(command)}</code>\n"
         f'<button class="copy" type="button" data-copy="{element_id}" '
@@ -529,26 +594,53 @@ def _command_block(
     )
 
 
-def _drift_table(result: PlanResult) -> str:
-    rows = "".join(
-        f'<tr data-class="{_escaped(drift.drift_class)}">'
-        f'<td class="symbol {_escaped(drift.drift_class)}">{_SYMBOL[drift.drift_class]}</td>'
-        f"<td><code>{_escaped(drift.file)}:{_escaped(drift.line)}</code></td>"
-        f'<td class="{"qnx" if drift.qnx_only else ""}">{"yes" if drift.qnx_only else "no"}</td>'
-        f"<td>{_escaped('n/a' if drift.expected is None else drift.expected)}</td>"
-        f"<td>{_escaped('n/a' if drift.observed is None else drift.observed)}</td>"
-        f"<td><code>{_escaped(drift.source_text)}</code></td>"
-        "</tr>"
-        for drift in result.drifts
-    )
+def _drift_table(result: PlanResult, file_commands: dict[str, tuple[str, str]]) -> str:
+    rows = []
+    for index, drift in enumerate(result.drifts):
+        label, tone = _DRIFT_CLASSES[drift.drift_class]
+        current = ' aria-current="true"' if index == 0 else ""
+        rows.append(
+            f'<tr data-class="{_escaped(drift.drift_class)}" '
+            f'data-file-command="{_escaped(file_commands[drift.file][0])}" '
+            f'aria-controls="drift-inspector"{current}>'
+            f'<td class="symbol {_escaped(drift.drift_class)}" data-tone="{_escaped(tone)}" '
+            f'aria-label="{_escaped(label)}">{_escaped(_SYMBOL[drift.drift_class])}</td>'
+            f"<td><code>{_escaped(drift.file)}:{_escaped(drift.line)}</code></td>"
+            f'<td class="{"qnx" if drift.qnx_only else ""}">{"yes" if drift.qnx_only else "no"}</td>'
+            f"<td>{_escaped('n/a' if drift.expected is None else drift.expected)}</td>"
+            f"<td>{_escaped('n/a' if drift.observed is None else drift.observed)}</td>"
+            f"<td><code>{_escaped(drift.source_text)}</code></td>"
+            "</tr>"
+        )
     return (
         "<table>\n<caption>Four drift classes: newly-uncovered (-), "
         "covered-but-expected-zero (+), stale (~), never-hit-qnx-only (!)</caption>\n"
         "<thead><tr><th scope=\"col\">Class</th><th scope=\"col\">Line</th>"
         "<th scope=\"col\">QNX-only</th><th scope=\"col\">Expected</th>"
         "<th scope=\"col\">Observed</th><th scope=\"col\">Source</th></tr></thead>\n"
-        f'<tbody id="drift-rows">{rows}</tbody>\n</table>'
+        f'<tbody id="drift-rows">{"".join(rows)}</tbody>\n</table>'
     )
+
+
+def _source_inspector(drift: DriftItem, command: str) -> str:
+    label, tone = _DRIFT_CLASSES[drift.drift_class]
+    expected = "n/a" if drift.expected is None else drift.expected
+    observed = "n/a" if drift.observed is None else drift.observed
+    source = drift.source_text or "No source available for this line."
+    return f"""\
+<aside class="panel inspector" id="drift-inspector" aria-labelledby="inspector-title">
+  <h3 id="inspector-title">Source Drift Inspector</h3>
+  <p class="inspector-line">
+    <code id="inspector-location">{_escaped(drift.file)}:{_escaped(drift.line)}</code>
+    <span class="badge" id="inspector-class" data-tone="{_escaped(tone)}">{_escaped(label)}</span>
+  </p>
+  <dl class="meta">
+    <div><dt>Expected</dt><dd id="inspector-expected">{_escaped(expected)}</dd></div>
+    <div><dt>Observed</dt><dd id="inspector-observed">{_escaped(observed)}</dd></div>
+  </dl>
+  <pre class="inspector-source"><code id="inspector-source">{_escaped(source)}</code></pre>
+  {_command_block("Plan only this file", "cmd-inspector", command, "")}
+</aside>"""
 
 
 def _divergence_table(divergences: tuple[DivergenceItem, ...]) -> str:
@@ -568,15 +660,14 @@ def _divergence_table(divergences: tuple[DivergenceItem, ...]) -> str:
     )
 
 
-def _verdict(result: PlanResult, confirmation: str) -> str:
+def _verdict(result: PlanResult, confirmation: str, zero_drift: str) -> str:
     coverage = _coverage(result)
     tone, icon, headline, lead = {
         "DRIFT": ("fail", "alert", coverage,
                   "Review each change before accepting a new baseline."),
         "UNSTABLE": ("solid", "x", "Dual-harvest mismatch",
                      "Cove withholds coverage and drift until the two harvests agree."),
-        "PASS": ("pass", "check", "Coverage matches the lockfile",
-                 "Both harvests agree. Cove found 0 drift lines."),
+        "PASS": ("pass", "check", zero_drift, "Both harvests agree."),
     }[result.verdict]
     unstable = result.verdict == "UNSTABLE"
     if unstable:
@@ -600,19 +691,30 @@ def _verdict(result: PlanResult, confirmation: str) -> str:
 </section>"""
 
 
+def _line_delta(count: int) -> str:
+    return f"{count:+d} vs lock" if count else "±0 vs lock"
+
+
+def _status_badge(verdict: str) -> str:
+    tone = {"PASS": "pass", "DRIFT": "fail", "UNSTABLE": "fail", "BASELINE": "neutral"}[verdict]
+    label = verdict if verdict == "BASELINE" else f"[{verdict}]"
+    return f'<span class="badge" data-tone="{_escaped(tone)}">{_escaped(label)}</span>'
+
+
 def _kpis(
-    result: PlanResult, lock_path: str, confirmation: str, counts: Counter[str],
+    result: PlanResult, lock_path: str, lock_sha256: str, confirmation: str, counts: Counter[str],
 ) -> str:
     harvests = (
         f"Run 1: {_hits(result.run1_total_hits)} · Run 2: {_hits(result.run2_total_hits)}"
     )
     breakdown = " · ".join(
-        f"{_SYMBOL[name]} {counts[name]}" for name in _FILTER_LABELS
+        f"{label} ({_SYMBOL[name]}) {counts[name]}" for name, (label, _) in _DRIFT_CLASSES.items()
     )
     unstable = result.verdict == "UNSTABLE"
     qnx_count = f"{result.qnx_only_hit}/{result.qnx_only_total} lines"
     qnx_detail = (
         f"{_coverage(result).removeprefix('QNX-only coverage: ')} "
+        f"· {_line_delta(result.qnx_only_hit - result.qnx_only_lock_hit)} "
         f"· lock {result.qnx_only_lock_hit}/{result.qnx_only_total}"
     )
     drift_value = "Blocked" if unstable else len(result.drifts)
@@ -624,41 +726,41 @@ def _kpis(
   <h2 class="sr-only" id="kpi-heading">Key metrics</h2>
   <ul class="kpis">
     <li class="kpi">
-      <h3>QNX-Only Hit</h3>
+      <div class="card-heading"><h3>QNX-Only Hit</h3>{_status_badge(result.verdict)}</div>
       <p class="kpi-value">{_escaped(qnx_value)}</p>
       <p class="kpi-meta">{_escaped(qnx_meta)}</p>
     </li>
     <li class="kpi">
-      <h3>Drift Items</h3>
+      <div class="card-heading"><h3>Drift Items</h3>{_status_badge(result.verdict)}</div>
       <p class="kpi-value">{_escaped(drift_value)}</p>
       <p class="kpi-meta mono">{_escaped(drift_meta)}</p>
     </li>
     <li class="kpi">
-      <h3>Dual-Harvest Status</h3>
+      <div class="card-heading"><h3>Dual-Harvest Status</h3>{_status_badge("UNSTABLE" if unstable else "PASS")}</div>
       <p class="kpi-value mono">{_escaped(confirmation)}</p>
       <p class="kpi-meta">{_escaped(harvests)}</p>
     </li>
     <li class="kpi">
-      <h3>Lockfile Baseline</h3>
+      <div class="card-heading"><h3>Lockfile Baseline</h3>{_status_badge("BASELINE")}</div>
       <p class="kpi-value mono">{_escaped(lock_path)}</p>
-      <p class="kpi-meta">SHA-256 <code>{_escaped(result.lock_sha256 or "not recorded")}</code></p>
+      <p class="kpi-meta">SHA-256 <code>{_escaped(lock_sha256 or "not recorded")}</code></p>
     </li>
   </ul>
 </section>"""
 
 
-def _coverage_chart(result: PlanResult) -> str:
-    if not result.files or result.verdict == "UNSTABLE":
+def _baseline_detail(covered: int, baseline: int | None) -> str:
+    if baseline is None:
+        return "Lockfile baseline unavailable"
+    return f"Lockfile baseline: {baseline} covered lines · {_line_delta(covered - baseline)}"
+
+
+def _coverage_chart(result: PlanResult, baselines: dict[str, int]) -> str:
+    if not result.files:
         return '<p class="empty">No file coverage to chart.</p>'
 
-    # Reverse recorded coverage changes among the current executable lines.
-    # PlanResult has no per-file lock totals for untracked lines.
-    adjustments: Counter[str] = Counter()
-    for drift in result.drifts:
-        if drift.expected is not None and drift.observed is not None:
-            adjustments[drift.file] += (drift.expected > 0) - (drift.observed > 0)
-
-    maximum = max(summary.total_lines for summary in result.files)
+    maximum = max(max(summary.total_lines, baselines.get(summary.file, 0))
+                  for summary in result.files)
 
     def percent(lines: int) -> str:
         return _escaped(f"{100 * lines / (maximum or 1):.8g}%")
@@ -671,9 +773,12 @@ def _coverage_chart(result: PlanResult) -> str:
     rows = []
     for index, summary in enumerate(result.files):
         covered, total = summary.covered_lines, summary.total_lines
-        baseline = min(total, max(0, covered + adjustments[summary.file]))
+        baseline = baselines.get(summary.file)
+        marker = ""
+        if baseline is not None:
+            marker = f'<span class="bar-lock" style="left:{percent(baseline)}"></span>'
         file = _escaped(summary.file)
-        tip = _escaped(f"{covered} of {total} lines covered · Estimated lock baseline: {baseline}")
+        tip = _escaped(f"{covered} of {total} lines covered · {_baseline_detail(covered, baseline)}")
         fraction = _escaped(f"{covered / total:.1%}" if total else "n/a")
         tip_id = _escaped(f"bar-tip-{index}")
         rows.append(f"""\
@@ -682,18 +787,21 @@ def _coverage_chart(result: PlanResult) -> str:
       <div class="bar-plot" tabindex="0" role="img" aria-label="{file}" aria-describedby="{tip_id}">
         <span class="bar-total" style="width:{percent(total)}"></span>
         <span class="bar-cov" style="width:{percent(covered)}"></span>
-        <span class="bar-lock" style="left:{percent(baseline)}"></span>
+        {marker}
         <span id="{tip_id}" class="tip" role="tooltip">{tip}</span>
       </div>
       <span class="bar-value">{_escaped(covered)} / {_escaped(total)} lines · {fraction}</span>
     </li>""")
+    legend = (
+        '<li><span class="swatch swatch-lock"></span>Lockfile baseline (recorded covered lines)</li>'
+        if baselines else ""
+    )
     return f"""\
-<p class="panel-sub">Covered and total executable lines share one scale from zero.
-  The tick estimates the lockfile baseline from recorded drift on current executable lines.</p>
+<p class="panel-sub">Covered and total executable lines share one scale from zero.</p>
 <ul class="legend">
   <li><span class="swatch"></span>Covered</li>
   <li><span class="swatch swatch-uncovered"></span>Uncovered</li>
-  <li><span class="swatch swatch-lock"></span>Lockfile baseline estimate</li>
+  {legend}
 </ul>
 <div class="coverage-chart">
   <ul class="bars" aria-label="Executable line coverage by file">{"".join(rows)}</ul>
@@ -706,9 +814,9 @@ def _coverage_chart(result: PlanResult) -> str:
 def _drift_filters(counts: Counter[str]) -> str:
     chips = "".join(
         f'<button class="chip" type="button" data-filter="{_escaped(name)}" '
-        f'aria-pressed="false" aria-controls="drift-rows">'
+        f'aria-pressed="false" aria-controls="drift-rows" data-tone="{_escaped(tone)}">'
         f"{_escaped(f'{label} ({_SYMBOL[name]}) ({counts[name]})')}</button>"
-        for name, label in _FILTER_LABELS.items()
+        for name, (label, tone) in _DRIFT_CLASSES.items()
     )
     return (
         '<div class="filters" id="drift-filters" role="group" '
@@ -716,6 +824,32 @@ def _drift_filters(counts: Counter[str]) -> str:
         '<button class="chip" type="button" data-filter="all" aria-pressed="true" '
         f'aria-controls="drift-rows">All ({_escaped(counts.total())})</button>{chips}</div>'
     )
+
+
+def _withheld_note(title: str, detail: str) -> str:
+    return (
+        f'<div class="blocked-note">{_icon("lock")}'
+        f"<p><strong>{_escaped(title)}</strong>{_escaped(detail)}</p></div>"
+    )
+
+
+def _lock_details(path: Path, result: PlanResult) -> tuple[str, dict[str, int]]:
+    digest = result.lock_sha256
+    baselines: dict[str, int] = {}
+    try:
+        if path.is_file():
+            digest = digest or sha256_file(path)
+            if result.files and result.verdict != "UNSTABLE":
+                locked_files = load_lockfile(path).files
+                baselines = {
+                    summary.file: sum(
+                        1 for hit in locked_files[summary.file].expected.values() if hit > 0
+                    )
+                    for summary in result.files if summary.file in locked_files
+                }
+    except (OSError, ValueError):
+        pass
+    return digest, baselines
 
 
 def render_html(
@@ -734,27 +868,59 @@ def render_html(
     confirmation = "Run 1 ≠ Run 2" if unstable else "Run 1 = Run 2"
     counts = Counter(drift.drift_class for drift in result.drifts)
     demo_attr = "" if result.demo_mode else " hidden"
+    demo_lock = "fixtures/coverage.lock"
     if lock_path is None:
-        lock_path = "fixtures/coverage.lock" if result.demo_mode else "coverage.lock"
+        lock_path = demo_lock if result.demo_mode else "coverage.lock"
+    lock_sha256, baselines = _lock_details(Path(lock_path), result)
+
+    try:
+        repro_args = shlex.split(result.repro_command)
+    except ValueError:
+        repro_args = []
+    scoped = any(arg == "--file" or arg.startswith("--file=") for arg in repro_args)
+    zero_drift = (
+        "0 drift lines in the selected scope"
+        if scoped or result.qnx_only_hit != result.qnx_only_lock_hit
+        else "0 drift lines vs coverage.lock"
+    )
     plan_fields = ["--demo"] if result.demo_mode else []
-    if not result.demo_mode and live:
-        if live.get("ifs") is not None:
-            plan_fields.append(f"--ifs={live['ifs']}")
-        if live.get("transport") is not None:
-            plan_fields.append(f"--transport={live['transport']}")
-        if live.get("timeout") is not None:
-            plan_fields.append(f"--timeout={live['timeout']}")
+    run_inputs: list[tuple[str, object]] = []
+    if result.demo_mode:
+        run2 = "harvest_run2_unstable.json" if unstable else "harvest_run2.json"
+        run_inputs = [("Run 1", "fixtures/harvest_run1.json"), ("Run 2", f"fixtures/{run2}")]
+    elif live:
+        for field in ("ifs", "transport", "timeout"):
+            value = live.get(field)
+            if value is not None:
+                flag = f"--{field}"
+                plan_fields.append(f"{flag}={value}")
+                run_inputs.append((flag, value))
         if live.get("debug_serial"):
             plan_fields.append("--debug-serial")
+            run_inputs.append(("--debug-serial", "Enabled"))
+    meta = "".join(
+        f"<div><dt>{_escaped(label)}</dt><dd><code>{_escaped(value)}</code></dd></div>"
+        for label, value in run_inputs
+    )
     # "=" keeps a path like "-baseline.lock" a value, not a flag, after copying.
     apply_command = shlex.join(["cove", "apply", *plan_fields, f"--lock={lock_path}"])
     undo_command = shlex.join(["cove", "undo", f"--lock={lock_path}"])
     # The CLI already shell-quotes the original argv, including its invocation.
     repro = result.repro_command or "(no reproduction command recorded)"
+    demo_repro = result.repro_command if result.demo_mode and "--demo" in repro_args else ""
+    if not demo_repro:
+        replay_lock = lock_path if result.demo_mode else demo_lock
+        demo_args = ["python3", "-m", "cove", "plan", "--demo", f"--lock={replay_lock}"]
+        if unstable:
+            demo_args.append("--demo-unstable")
+        demo_repro = shlex.join(demo_args)
+    elif unstable and "--demo-unstable" not in repro_args:
+        demo_repro += " --demo-unstable"
+    demo_disclosure = '<p>No QEMU boot ran for this report.</p>' if result.demo_mode else ""
     apply_hint = {
         "DRIFT": "Saves a backup, then writes the new lockfile.",
         "UNSTABLE": "Available once both harvests match.",
-        "PASS": "The current harvest already matches the baseline.",
+        "PASS": "Available when the plan reports drift.",
     }[result.verdict]
     blocks = [
         _command_block(
@@ -777,18 +943,33 @@ def render_html(
             "Restores the lockfile from its .bak file.",
         ),
     ]
-    files = "".join(
-        _command_block(
-            f"Plan only {summary.file}",
-            f"cmd-file-{index}",
-            shlex.join(
-                ["cove", "plan", *plan_fields, f"--lock={lock_path}", f"--file={summary.file}"]
-            ),
-            "Narrows the drift diff to this file.",
-        )
-        for index, summary in enumerate(result.files)
-    )
+    summaries = {summary.file: summary for summary in result.files}
+    file_paths = dict.fromkeys(summaries)
+    if result.verdict == "DRIFT":
+        file_paths.update(dict.fromkeys(drift.file for drift in result.drifts))
+    file_commands: dict[str, tuple[str, str]] = {}
+    file_blocks = []
+    for index, file in enumerate(file_paths):
+        command_id = f"cmd-file-{index}"
+        command = shlex.join(["cove", "plan", *plan_fields, f"--lock={lock_path}", f"--file={file}"])
+        file_commands[file] = (command_id, command)
+        hint = "Narrows the drift diff to this file."
+        if result.verdict == "PASS":
+            summary = summaries[file]
+            hint = (
+                f"{summary.covered_lines} / {summary.total_lines} lines covered · "
+                f"QNX-only: {summary.qnx_only_hit} / {summary.qnx_only_total} · "
+                f"{_baseline_detail(summary.covered_lines, baselines.get(file))}"
+            )
+        file_blocks.append(_command_block(
+            f"Plan only {file}", command_id, command, hint,
+            verdict="PASS" if result.verdict == "PASS" else None,
+        ))
+    files = "".join(file_blocks)
     divergence = ""
+    chart = _coverage_chart(result, baselines) if not unstable else _withheld_note(
+        "Coverage withheld", "Cove reports coverage once both harvests agree line by line.",
+    )
     if unstable:
         divergence = f"""\
 <section class="panel panel-alert" aria-labelledby="divergences">
@@ -798,20 +979,23 @@ def render_html(
     {_divergence_table(result.divergences)}
   </div>
 </section>"""
-        drift_body = (
-            f'<div class="blocked-note">{_icon("lock")}'
-            "<p><strong>Drift diff blocked.</strong> Cove can classify drift "
-            "once both harvests match line by line.</p></div>"
+        drift_body = _withheld_note(
+            "Drift diff blocked.", "Cove classifies drift once both harvests agree line by line.",
         )
     elif result.verdict == "DRIFT" and result.drifts:
+        first = result.drifts[0]
         drift_body = f"""\
 {_drift_filters(counts)}
-<div class="table-wrap" tabindex="0" role="region" aria-label="Drift lines">
-  {_drift_table(result)}
+<p class="panel-sub" id="drift-selection-help">Select a row to inspect its source.</p>
+<div class="grid-2">
+  <div class="table-wrap" tabindex="0" role="region" aria-label="Drift lines" aria-describedby="drift-selection-help">
+    {_drift_table(result, file_commands)}
+  </div>
+  {_source_inspector(first, file_commands[first.file][1])}
 </div>
 <p class="empty" id="no-filter-results" hidden>No drift items in this class.</p>"""
     else:
-        drift_body = '<p class="empty">0 drift lines vs coverage.lock.</p>'
+        drift_body = f'<p class="empty">{_escaped(zero_drift)}.</p>'
     if files and not unstable:
         count = len(result.files)
         if result.verdict == "PASS":
@@ -823,6 +1007,7 @@ def render_html(
         )
     elif files:
         blocks.append(files)
+    withheld = " withheld" if unstable else ""
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -830,9 +1015,10 @@ def render_html(
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
+<meta name="theme-color" id="theme-color" content="#FFFFFF">
 <script id="theme-init">
 {_THEME_INIT}</script>
-<link rel="icon" type="image/svg+xml" id="cove-icon" href="{_escaped(_favicon())}" data-light="{_escaped(_favicon("light"))}" data-dark="{_escaped(_favicon("dark"))}">
+<link rel="icon" type="image/svg+xml" id="favicon" href="{_escaped(_favicon())}" data-light="{_escaped(_favicon("light"))}" data-dark="{_escaped(_favicon("dark"))}">
 <title>Cove coverage plan: {_escaped(result.verdict)}</title>
 <style>
 {_STYLE}</style>
@@ -842,7 +1028,8 @@ def render_html(
 {_ICONS}<div id="demo-banner" class="demo-banner" role="status"{demo_attr}>
   <div class="wrap demo-inner">
     <p class="demo-title">{_icon("warn")}DEMO MODE: CACHED QNX 8.0 FIXTURE</p>
-    <p>This report replays recorded harvests from <code>fixtures/</code>. No QEMU boot ran.</p>
+    {demo_disclosure}
+    {_command_block("Replay cached harvests", "cmd-demo-replay", demo_repro, "")}
   </div>
 </div>
 <header class="topbar">
@@ -860,17 +1047,18 @@ def render_html(
     <dl class="meta" aria-label="Run details">
       <div><dt>Lockfile</dt><dd><code>{_escaped(lock_path)}</code></dd></div>
       <div><dt>Harvests</dt><dd>{_escaped("Cached fixture replay" if result.demo_mode else "Dual harvest")}</dd></div>
+      {meta}
     </dl>
   </div>
 </header>
 <main class="wrap" id="main" tabindex="-1">
-  {_verdict(result, confirmation)}
-  {_kpis(result, lock_path, confirmation, counts)}
+  {_verdict(result, confirmation, zero_drift)}
+  {_kpis(result, lock_path, lock_sha256, confirmation, counts)}
   {divergence}
   <div class="grid-2">
-    <section class="panel" aria-labelledby="coverage">
+    <section class="panel{withheld}" aria-labelledby="coverage">
       <h2 id="coverage">Line coverage by file</h2>
-      {_coverage_chart(result)}
+      {chart}
     </section>
     <section class="panel" aria-labelledby="commands">
       <h2 id="commands">Next commands</h2>
@@ -878,7 +1066,7 @@ def render_html(
       {"".join(blocks)}
     </section>
   </div>
-  <section class="panel" aria-labelledby="drift">
+  <section class="panel{withheld}" aria-labelledby="drift">
     <h2 id="drift">Drift</h2>
     {drift_body}
   </section>

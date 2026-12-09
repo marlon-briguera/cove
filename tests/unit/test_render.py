@@ -1,11 +1,14 @@
 """Behaviour tests for the Terraform-style CLI plan and the escaped HTML report."""
 
+import hashlib
 import html
 import json
+import os
 import re
 import shlex
 import shutil
 import subprocess
+import sys
 from dataclasses import replace
 from pathlib import Path
 from urllib.parse import unquote
@@ -252,21 +255,27 @@ def test_html_uses_the_actual_verdict_harvest_and_four_kpis(
     assert confirmation in text
     cards = re.findall(r'<li class="kpi">(.*?)</li>', text, re.DOTALL)
     assert len(cards) == 4
-    for card, label in zip(cards, (
-        "QNX-Only Hit", "Drift Items", "Dual-Harvest Status", "Lockfile Baseline"
-    ), strict=True):
+    labels = ("QNX-Only Hit", "Drift Items", "Dual-Harvest Status", "Lockfile Baseline")
+    badges = (f"[{verdict}]", f"[{verdict}]",
+              "[UNSTABLE]" if verdict == "UNSTABLE" else "[PASS]", "BASELINE")
+    for card, label, badge in zip(cards, labels, badges, strict=True):
         assert f"<h3>{label}</h3>" in card
+        assert re.search(rf'<span class="badge"[^>]*>{re.escape(badge)}</span>', card)
     assert f">{drift_value}<" in cards[1]
     assert confirmation in cards[2]
     assert digest in cards[3]
     if verdict == "DRIFT":
         assert "66.7%" in cards[0] and "+33.3 pp" in cards[0]
+        assert "+1 vs lock" in cards[0]
+        for drift_class in ("Newly Uncovered", "Covered-But-Expected-Zero", "Stale",
+                            "Never-Hit QNX-Only"):
+            assert drift_class in cards[1]
         title = text.split('id="verdict-title">', 1)[1].split("</h1>", 1)[0]
         assert "QNX-only coverage" in title
         assert "66.7%" in title and "+33.3 pp" in title
 
 
-def test_html_chart_uses_one_zero_based_scale_and_plan_files_only() -> None:
+def test_html_chart_uses_one_zero_based_scale_and_plan_files_only(tmp_path: Path) -> None:
     result = replace(
         _drift_result(),
         files=(
@@ -278,26 +287,57 @@ def test_html_chart_uses_one_zero_based_scale_and_plan_files_only() -> None:
             DriftItem("stale", "src/reader.c", 23, 9, None, False, ""),
         ),
     )
-    text = render_html(result)
+    text = render_html(result, lock_path=str(tmp_path / "missing.lock"))
     chart = text.split('<h2 id="coverage">')[1].split("</section>", 1)[0]
 
     assert re.search(r'class="axis-tick" style="left:0%">0</span>', chart)
     assert re.search(r'class="axis-tick" style="left:100%">20</span>', chart)
     assert chart.count('class="bar-row"') == len(result.files)
-    for index, file, total_width, covered_width, marker in (
-        (0, "src/reader.c", "100%", "60%", "65%"),
-        (1, "src/writer.c", "50%", "0%", "0%"),
+    for index, file, total_width, covered_width in (
+        (0, "src/reader.c", "100%", "60%"),
+        (1, "src/writer.c", "50%", "0%"),
     ):
         row = chart.split('class="bar-row"')[index + 1].split("</li>", 1)[0]
         assert file in row
         assert f'class="bar-total" style="width:{total_width}"' in row
         assert f'class="bar-cov" style="width:{covered_width}"' in row
-        assert f'class="bar-lock" style="left:{marker}"' in row
+        assert 'class="bar-lock"' not in row
         assert f'tabindex="0" role="img" aria-label="{file}"' in row
         assert f'aria-describedby="bar-tip-{index}"' in row
         assert f'id="bar-tip-{index}" class="tip" role="tooltip"' in row
-    assert "Lockfile baseline estimate" in chart
+        assert "Lockfile baseline unavailable" in row
+    assert 'class="swatch swatch-lock"' not in chart
     assert "fixtures/hal_qnx.c" not in chart
+
+
+@pytest.mark.parametrize(("total", "marker", "axis_max"), [(25, "76%", 25), (17, "100%", 19)])
+def test_html_chart_uses_the_selected_lock_even_when_its_count_exceeds_current_lines(
+    total: int, marker: str, axis_max: int,
+) -> None:
+    result = _drift_result()
+    result = replace(result, files=(
+        replace(result.files[0], covered_lines=16, total_lines=total),
+        FileSummary("src/untracked.c", 1, 2, 0, 0, 0),
+    ))
+    text = render_html(result, lock_path=str(FIXTURES / "coverage.lock"))
+    chart = text.split('<h2 id="coverage">')[1].split("</section>", 1)[0]
+
+    assert chart.count('class="bar-lock"') == 1
+    assert f'class="bar-lock" style="left:{marker}"' in chart
+    assert f'class="axis-tick" style="left:100%">{axis_max}</span>' in chart
+    assert "Lockfile baseline: 19 covered lines" in chart
+    assert "Lockfile baseline unavailable" in chart
+    assert "estimate" not in chart.lower()
+
+
+def test_html_omits_baseline_marker_for_an_invalid_lock(tmp_path: Path) -> None:
+    lock = tmp_path / "invalid.lock"
+    lock.write_text("invalid lock data", encoding="utf-8")
+
+    text = render_html(_drift_result(), lock_path=str(lock))
+
+    assert 'class="bar-lock"' not in text
+    assert "Lockfile baseline unavailable" in text
 
 
 def test_html_chart_handles_empty_results_and_zero_executable_lines() -> None:
@@ -324,7 +364,7 @@ def test_html_drift_filters_map_to_rows_and_keep_the_six_cell_contract() -> None
         "All (4)", "Never-Hit QNX-Only (!) (1)", "Newly Uncovered (-) (1)",
         "Covered-But-Expected-Zero (+) (1)", "Stale (~) (1)",
     ]
-    rows = re.findall(r'<tr data-class="([^"]+)">(.*?)</tr>', text, re.DOTALL)
+    rows = re.findall(r'<tr data-class="([^"]+)"[^>]*>(.*?)</tr>', text, re.DOTALL)
     assert len(rows) == len(result.drifts)
     for (drift_class, row), drift in zip(rows, result.drifts, strict=True):
         assert drift_class == drift.drift_class
@@ -344,15 +384,87 @@ def test_html_drift_filters_map_to_rows_and_keep_the_six_cell_contract() -> None
 def test_html_pass_discloses_unchanged_files_without_rendering_a_table() -> None:
     result = replace(
         _pass_result(),
-        files=(FileSummary("src/unchanged.c", 3, 4, 0, 0, 0),),
+        files=(FileSummary("fixtures/hal_qnx.c", 19, 25, 2, 3, 0),),
     )
-    text = render_html(result)
+    text = render_html(result, lock_path=str(FIXTURES / "coverage.lock"))
 
     assert "<table" not in text and "Four drift classes:" not in text
     assert not re.search(r'<button\b[^>]*\bdata-filter=', text)
     drift = text.split('<h2 id="drift">')[1].split("</section>", 1)[0]
     assert re.search(r'<details class="unchanged">\s*<summary>.*unchanged file', drift)
-    assert "src/unchanged.c" in drift.split("</summary>", 1)[1]
+    file_details = drift.split("</summary>", 1)[1]
+    assert "fixtures/hal_qnx.c" in file_details
+    assert "[PASS]" in file_details
+    assert "19 / 25 lines" in file_details
+    assert "QNX-only: 2 / 3" in file_details
+    assert "Lockfile baseline: 19 covered lines" in file_details
+    assert "±0 vs lock" in file_details
+    assert 'data-copy="cmd-file-0"' in file_details
+
+
+@pytest.mark.parametrize(
+    ("repro", "lock_hit", "summary", "delta"),
+    [
+        ("", 1, "0 drift lines vs coverage.lock", "±0 vs lock"),
+        ("cove plan --file 'src/file with spaces.c'", 1, "0 drift lines in the selected scope",
+         "±0 vs lock"),
+        ("cove plan '--file=src/file with spaces.c'", 1, "0 drift lines in the selected scope",
+         "±0 vs lock"),
+        ("", 2, "0 drift lines in the selected scope", "-1 vs lock"),
+    ],
+)
+def test_html_pass_separates_zero_drift_from_measured_coverage(
+    repro: str, lock_hit: int, summary: str, delta: str,
+) -> None:
+    result = replace(
+        _pass_result(), repro_command=repro, qnx_only_hit=1, qnx_only_total=2,
+        qnx_only_lock_hit=lock_hit,
+    )
+
+    text = render_html(result)
+    verdict = text.split('<section class="verdict"', 1)[1].split("</section>", 1)[0]
+
+    assert summary in verdict
+    assert "Coverage matches the lockfile" not in verdict
+    assert f"QNX-only coverage: 50.0% ({(1 - lock_hit) * 50:+.1f} pp vs lock)" in verdict
+    assert delta in text
+
+
+def test_cli_html_report_records_the_selected_lock_sha256(tmp_path: Path) -> None:
+    report = tmp_path / "report.html"
+    lock = FIXTURES / "coverage.lock"
+    completed = subprocess.run(
+        [sys.executable, "-m", "cove", "plan", "--demo", "--lock", str(lock),
+         "--html", str(report)],
+        cwd=ROOT, capture_output=True, text=True, check=False, timeout=15,
+        env={**os.environ, "PYTHONPATH": str(ROOT / "src")},
+    )
+
+    assert completed.returncode == 1, completed.stderr
+    assert "HTML report:" in completed.stdout
+    assert f"SHA-256 <code>{hashlib.sha256(lock.read_bytes()).hexdigest()}</code>" in (
+        report.read_text(encoding="utf-8")
+    )
+
+
+def test_html_digest_is_unavailable_if_the_selected_lock_is_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lock = tmp_path / "unreadable.lock"
+    shutil.copyfile(FIXTURES / "coverage.lock", lock)
+    open_path = Path.open
+
+    def deny_selected_lock(path: Path, *args, **kwargs):
+        if path == lock:
+            raise PermissionError("lockfile is unreadable")
+        return open_path(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", deny_selected_lock)
+
+    text = render_html(_drift_result(), lock_path=str(lock))
+
+    assert "SHA-256 <code>not recorded</code>" in text
+    assert 'class="bar-lock"' not in text
 
 
 def test_html_report_escapes_paths_source_lines_and_commands() -> None:
@@ -453,6 +565,9 @@ def test_html_defaults_to_coverage_lock_for_a_nonexistent_lock_path_omitted_plan
     text = render_html(result)
 
     assert "--lock=fixtures/coverage.lock" in _commands(text, "cmd-apply")
+    assert shlex.split(_commands(text, "cmd-demo-replay")) == [
+        "python3", "-m", "cove", "plan", "--demo", "--lock=fixtures/coverage.lock",
+    ]
 
 
 def test_html_offers_a_copyable_plan_command_for_every_file() -> None:
@@ -492,6 +607,46 @@ def test_html_demo_banner_is_visible_for_a_demo_result() -> None:
     assert banner is not None
     assert "DEMO MODE: CACHED QNX 8.0 FIXTURE" in text
     assert "hidden" not in banner.group(0)
+    body = text.split(banner.group(0), 1)[1].split("</header>", 1)[0]
+    assert _commands(body, "cmd-demo-replay") == _drift_result().repro_command
+    assert 'data-copy="cmd-demo-replay"' in body
+
+
+@pytest.mark.parametrize(("build_result", "unstable"), [
+    (_drift_result, False), (_unstable_result, True),
+])
+def test_html_demo_replays_the_correct_cached_harvests(build_result, unstable: bool) -> None:
+    lock = "fixtures/custom baseline.lock"
+    result = replace(build_result(), repro_command="")
+    text = render_html(result, lock_path=lock)
+    meta = text.split('<dl class="meta"', 1)[1].split("</dl>", 1)[0]
+
+    assert "Cached fixture replay" in meta
+    assert "fixtures/harvest_run1.json" in meta
+    run2 = "harvest_run2_unstable.json" if unstable else "harvest_run2.json"
+    assert f"fixtures/{run2}" in meta
+    args = shlex.split(_commands(text, "cmd-demo-replay"))
+    assert args[:5] == ["python3", "-m", "cove", "plan", "--demo"]
+    assert ("--demo-unstable" in args) == unstable
+    assert f"--lock={lock}" in args
+
+
+@pytest.mark.parametrize("debug_serial", [False, True])
+def test_html_header_lists_only_effective_live_inputs(debug_serial: bool) -> None:
+    image = 'build/<serial & debug>.ifs'
+    result = replace(_pass_result(), repro_command=f"cove plan --ifs '{image}'")
+    text = render_html(
+        result, live={"ifs": Path(image), "transport": "tcp", "timeout": 27,
+                      "debug_serial": debug_serial},
+    )
+    meta = text.split('<dl class="meta"', 1)[1].split("</dl>", 1)[0]
+
+    for value in ("--ifs", html.escape(image), "--transport", "tcp", "--timeout", "27"):
+        assert value in meta
+    assert ("--debug-serial" in meta) == debug_serial
+    assert "fixtures/harvest_run" not in meta
+    args = shlex.split(_commands(text, "cmd-demo-replay"))
+    assert "--demo" in args and "--ifs" not in args
 
 
 def test_html_demo_banner_stays_hidden_until_query_flag_for_a_live_result() -> None:
@@ -499,7 +654,7 @@ def test_html_demo_banner_stays_hidden_until_query_flag_for_a_live_result() -> N
 
     banner = re.search(r"<[^>]*id=\"demo-banner\"[^>]*>", text)
     assert banner is not None
-    assert "hidden" in banner.group(0)
+    assert banner.group(0).endswith(" hidden>")
     # The inline script must reveal the same banner when opened with `?demo=1`.
     assert "URLSearchParams" in text
     assert "get('demo')" in text
@@ -573,10 +728,14 @@ def test_html_source_with_closing_code_tag_cannot_break_out_of_the_block() -> No
 
     assert "<script>alert(1)" not in text
     assert "&lt;/td&gt;&lt;/tr&gt;&lt;/table&gt;&lt;script&gt;" in text
+    inspector = text.split('id="drift-inspector"', 1)[1]
+    assert html.escape(hostile.drifts[0].source_text, quote=True) in inspector
+    assert "--file=src/x.c" in inspector
 
 
-def test_html_unstable_lists_divergences_and_withholds_the_drift_table() -> None:
-    text = render_html(_unstable_result())
+def test_html_unstable_lists_divergences_and_withholds_coverage_and_drift() -> None:
+    result = replace(_unstable_result(), files=_drift_result().files)
+    text = render_html(result)
 
     assert "[UNSTABLE]" in text
     assert "fixtures/hal_qnx.c:42" in text
@@ -587,7 +746,178 @@ def test_html_unstable_lists_divergences_and_withholds_the_drift_table() -> None
     assert "drift diff blocked" in text.lower()
     assert text.count("<table>") == 1
     assert "<caption>Dual-harvest divergence</caption>" in text
+    table = text.split("<caption>Dual-harvest divergence</caption>", 1)[1].split("</table>")[0]
+    assert all(row.count("<td>") == 3 for row in re.findall(r"<tr>(<td>.*?)</tr>", table))
     assert "Four drift classes:" not in text
+    assert "No file coverage to chart." not in text
+    assert 'class="bar-row"' not in text
+    assert 'class="panel withheld" aria-labelledby="coverage"' in text
+    assert 'class="panel withheld" aria-labelledby="drift"' in text
+    chart = text.split('<h2 id="coverage">')[1].split("</section>")[0]
+    assert "Coverage withheld" in chart and "both harvests" in chart
     drift = text.split('<h2 id="drift">')[1].split("</section>")[0]
     assert '<div class="blocked-note">' in drift
     assert "<table" not in drift
+
+
+@pytest.fixture(scope="module")
+def browser():
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as driver:
+        if not Path(driver.firefox.executable_path).is_file():
+            pytest.skip("Playwright Firefox is required for report interaction tests")
+        with driver.firefox.launch(firefox_user_prefs={
+            "dom.events.asyncClipboard.readText": True,
+            "dom.events.testing.asyncClipboard": True,
+        }) as firefox:
+            yield firefox
+
+
+@pytest.fixture
+def page(browser):
+    with browser.new_context(color_scheme="light") as context:
+        errors: list[str] = []
+        requests: list[str] = []
+        tab = context.new_page()
+        tab.on("pageerror", lambda error: errors.append(str(error)))
+        tab.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
+        tab.on("request", lambda request: requests.append(request.url))
+        yield tab
+        assert errors == []
+        assert [url for url in requests if not url.startswith(("file:", "data:"))] == []
+
+
+def test_browser_theme_clears_the_override_and_follows_os_changes(page, tmp_path: Path) -> None:
+    from playwright.sync_api import expect
+
+    report = tmp_path / "report.html"
+    report.write_text(render_html(_drift_result()), encoding="utf-8")
+    page.goto(report.as_uri())
+    light = page.get_by_role("button", name="Light")
+    dark = page.get_by_role("button", name="Dark")
+
+    expect(light).to_have_attribute("aria-pressed", "true")
+    dark.click()
+    expect(dark).to_have_attribute("aria-pressed", "true")
+    assert page.evaluate("localStorage.getItem('cove-theme')") == "dark"
+    page.reload()
+    expect(dark).to_have_attribute("aria-pressed", "true")
+    dark_href = page.locator('link[rel="icon"]').get_attribute("href")
+
+    light.click()
+    expect(light).to_have_attribute("aria-pressed", "true")
+    expect(dark).to_have_attribute("aria-pressed", "false")
+    assert page.locator("html").get_attribute("data-theme") is None
+    assert page.evaluate("localStorage.getItem('cove-theme')") is None
+    favicon = page.locator("#favicon")
+    light_href = favicon.get_attribute("href")
+    assert light_href and light_href != dark_href
+    assert "#1D4ED8" in unquote(light_href)
+    theme_color = page.locator('meta[name="theme-color"]')
+    expect(theme_color).to_have_attribute("content", "#FFFFFF")
+
+    page.emulate_media(color_scheme="dark")
+    expect(dark).to_have_attribute("aria-pressed", "true")
+    expect(light).to_have_attribute("aria-pressed", "false")
+    expect(favicon).to_have_attribute("href", dark_href)
+    expect(theme_color).to_have_attribute("content", "#0F172A")
+    assert page.locator("html").get_attribute("data-theme") is None
+    assert page.evaluate("localStorage.getItem('cove-theme')") is None
+
+
+def test_browser_filters_rows_selects_details_and_copies_file_command(page, tmp_path: Path) -> None:
+    from playwright.sync_api import expect
+
+    result = _drift_result()
+    second = replace(result.drifts[1], file="src/another '<file>'.c", source_text="a < b && c")
+    result = replace(result, drifts=(result.drifts[0], second, *result.drifts[2:]))
+    lock = str(FIXTURES / "coverage.lock")
+    report = tmp_path / "report.html"
+    report.write_text(render_html(result, lock_path=lock), encoding="utf-8")
+    page.goto(report.as_uri())
+
+    rows = page.locator("#drift-rows tr")
+    inspector = page.locator("#drift-inspector")
+    expect(inspector).to_be_visible()
+    expect(inspector).to_contain_text("fixtures/hal_qnx.c:39")
+    expect(inspector).to_contain_text("Newly Uncovered")
+    expect(inspector).to_contain_text("return hal_post();")
+
+    for drift_class in (*DRIFT_SYMBOLS, "all"):
+        chip = page.locator(f'button[data-filter="{drift_class}"]')
+        chip.click()
+        expect(chip).to_have_attribute("aria-pressed", "true")
+        expect(page.locator('#drift-filters [aria-pressed="true"]')).to_have_count(1)
+        expected = [drift.drift_class for drift in result.drifts
+                    if drift_class in ("all", drift.drift_class)]
+        assert rows.filter(visible=True).evaluate_all("(rows) => rows.map(row => row.dataset.class)") == expected
+
+    rows.nth(1).click()
+    expect(inspector).to_contain_text(f"{second.file}:{second.line}")
+    expect(inspector).to_contain_text("Covered-But-Expected-Zero")
+    expect(inspector.locator("#inspector-expected")).to_have_text("0")
+    expect(inspector.locator("#inspector-observed")).to_have_text("1")
+    expect(inspector).to_contain_text(second.source_text)
+    copy = inspector.locator('button[data-copy="cmd-inspector"]')
+    copy.click()
+    expect(copy).to_contain_text("Copied")
+    assert shlex.split(page.evaluate("navigator.clipboard.readText()")) == [
+        "cove", "plan", "--demo", f"--lock={lock}", f"--file={second.file}",
+    ]
+    rows.nth(2).press("Enter")
+    expect(inspector).to_contain_text("fixtures/hal_qnx.c:999")
+    rows.nth(3).press("Space")
+    expect(inspector).to_contain_text("fixtures/hal_qnx.c:57")
+    expect(rows.nth(3)).to_have_attribute("aria-current", "true")
+
+    subset = tmp_path / "subset.html"
+    subset.write_text(render_html(replace(result, drifts=result.drifts[:1])), encoding="utf-8")
+    page.goto(subset.as_uri())
+    page.locator('button[data-filter="stale"]').click()
+    expect(rows.filter(visible=True)).to_have_count(0)
+    expect(page.get_by_text("No drift items in this class.")).to_be_visible()
+    expect(inspector).to_be_hidden()
+
+
+def test_browser_drift_severity_uses_the_approved_colors(page, tmp_path: Path) -> None:
+    from playwright.sync_api import expect
+
+    report = tmp_path / "report.html"
+    report.write_text(render_html(_drift_result()), encoding="utf-8")
+    page.goto(report.as_uri())
+
+    for drift_class in DRIFT_SYMBOLS:
+        fail = drift_class in ("newly-uncovered", "never-hit-qnx-only")
+        ink = "rgb(185, 28, 28)" if fail else "rgb(133, 77, 14)"
+        background = "rgb(254, 242, 242)" if fail else "rgb(254, 252, 232)"
+        chip = page.locator(f'button[data-filter="{drift_class}"]')
+        symbol = page.locator(f'tr[data-class="{drift_class}"] .symbol')
+        for element in (chip, symbol):
+            expect(element).to_have_css("color", ink, timeout=1_000)
+            expect(element).to_have_css("background-color", background, timeout=1_000)
+
+
+def test_browser_pass_unstable_and_demo_query(page, tmp_path: Path) -> None:
+    from playwright.sync_api import expect
+
+    report = tmp_path / "pass.html"
+    passed = replace(_pass_result(), files=(FileSummary("fixtures/hal_qnx.c", 19, 25, 2, 3, 0),))
+    report.write_text(render_html(passed, lock_path=str(FIXTURES / "coverage.lock")), encoding="utf-8")
+    page.goto(report.as_uri())
+    banner = page.locator("#demo-banner")
+    expect(banner).to_be_hidden()
+    page.get_by_text("1 unchanged file", exact=True).click()
+    expect(page.locator("#cmd-file-0")).to_be_visible()
+    expect(page.locator('section[aria-labelledby="drift"] table')).to_have_count(0)
+    page.goto(report.as_uri() + "?demo=1")
+    expect(banner).to_be_visible()
+    expect(banner.get_by_role("button", name=re.compile("Copy"))).to_be_visible()
+
+    unstable = tmp_path / "unstable.html"
+    unstable.write_text(render_html(_unstable_result()), encoding="utf-8")
+    page.goto(unstable.as_uri())
+    expect(banner).to_be_visible()
+    expect(banner.locator("code.cmd")).to_contain_text("--demo-unstable")
+    expect(page.locator("table")).to_have_count(1)
+    expect(page.get_by_text("Coverage withheld", exact=True)).to_be_visible()
+    expect(page.get_by_text("Drift diff blocked.", exact=True)).to_be_visible()
