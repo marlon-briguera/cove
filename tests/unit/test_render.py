@@ -431,7 +431,10 @@ def test_html_drift_filters_map_to_rows_and_keep_the_six_cell_contract() -> None
     for (drift_class, row), drift in zip(rows, result.drifts, strict=True):
         assert drift_class == drift.drift_class
         location = html.escape(f"{drift.file}:{drift.line}", quote=True)
-        assert f'<td><button type="button" class="row-inspect" aria-label="Inspect {location}"' in row
+        assert (
+            f'<td><button type="button" class="row-inspect" disabled aria-label="Inspect {location}"'
+            in row
+        )
         cells = [
             html.unescape(re.sub(r"<[^>]+>", "", cell))
             for cell in re.findall(r"<td\b[^>]*>(.*?)</td>", row, re.DOTALL)
@@ -443,6 +446,17 @@ def test_html_drift_filters_map_to_rows_and_keep_the_six_cell_contract() -> None
             str(drift.observed) if drift.observed is not None else "n/a",
             drift.source_text,
         ]
+
+
+def test_html_drift_inspection_is_inactive_without_javascript() -> None:
+    result = _drift_result()
+    text = render_html(result)
+
+    buttons = re.findall(r'<button type="button" class="row-inspect"[^>]*>', text)
+    assert len(buttons) == len(result.drifts)
+    assert all(re.search(r"\sdisabled(?:\s|>)", button) for button in buttons)
+    assert re.search(r'<p\b[^>]*id="drift-selection-help"[^>]*\shidden(?:\s|>)', text)
+    assert 'aria-describedby="drift-selection-help"' not in text
 
 
 def test_html_pass_discloses_unchanged_files_without_rendering_a_table() -> None:
@@ -966,6 +980,12 @@ def test_browser_filters_rows_selects_details_and_copies_file_command(page, tmp_
 
     rows = page.locator("#drift-rows tr")
     inspector = page.locator("#drift-inspector")
+    selection_help = page.locator("#drift-selection-help")
+    expect(selection_help).to_be_visible()
+    expect(page.get_by_role("region", name="Drift lines")).to_have_accessible_description(
+        "Select a row to inspect its source."
+    )
+    expect(rows.locator(".row-inspect:enabled")).to_have_count(len(result.drifts))
     expect(inspector).to_be_visible()
     expect(inspector).to_contain_text("fixtures/hal_qnx.c:39")
     expect(inspector).to_contain_text("Newly Uncovered")
@@ -980,7 +1000,8 @@ def test_browser_filters_rows_selects_details_and_copies_file_command(page, tmp_
                     if drift_class in ("all", drift.drift_class)]
         assert rows.filter(visible=True).evaluate_all("(rows) => rows.map(row => row.dataset.class)") == expected
 
-    rows.nth(1).click()
+    covered = rows.nth(1).get_by_role("button", name=f"Inspect {second.file}:{second.line}", exact=True)
+    covered.click()
     expect(inspector).to_contain_text(f"{second.file}:{second.line}")
     expect(inspector).to_contain_text("Covered-But-Expected-Zero")
     expect(inspector.locator("#inspector-expected")).to_have_text("0")
@@ -1092,6 +1113,26 @@ def test_browser_drift_severity_uses_the_approved_colors(page, tmp_path: Path) -
         for element in (chip, symbol):
             expect(element).to_have_css("color", ink, timeout=1_000)
             expect(element).to_have_css("background-color", background, timeout=1_000)
+
+
+def test_browser_pass_long_lockfile_name_reflows_at_320px(page, tmp_path: Path) -> None:
+    from playwright.sync_api import expect
+
+    lock = tmp_path / ("x" * 64 + ".lock")
+    shutil.copyfile(FIXTURES / "coverage.lock", lock)
+    report = tmp_path / "pass.html"
+    report.write_text(render_html(_pass_result(), lock_path=str(lock)), encoding="utf-8")
+    page.set_viewport_size({"width": 320, "height": 800})
+    page.goto(report.as_uri())
+
+    title = page.locator(".v-title")
+    drift = page.locator('section[aria-labelledby="drift"]')
+    message = drift.locator("p.empty")
+    expect(title).to_have_text(f"[PASS] 0 drift lines vs {lock.name}")
+    expect(message).to_have_text(f"0 drift lines vs {lock.name}.")
+    for element in (title, drift, message, page.locator("html")):
+        scroll_width, client_width = element.evaluate("(node) => [node.scrollWidth, node.clientWidth]")
+        assert scroll_width <= min(320, client_width), (element, scroll_width, client_width)
 
 
 def test_browser_pass_unstable_and_demo_query(page, tmp_path: Path) -> None:

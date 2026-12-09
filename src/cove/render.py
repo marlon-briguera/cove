@@ -215,7 +215,8 @@ main { display: grid; gap: 1rem; padding-block: 1.5rem 3rem; }
 .verdict[data-tone="solid"] { background: var(--fail-solid); border-color: var(--fail-solid);
                              color: var(--on-solid); }
 .v-title { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem;
-           font-size: 2rem; line-height: 1.15; letter-spacing: -.02em; }
+           font-size: 2rem; line-height: 1.15; letter-spacing: -.02em;
+           overflow-wrap: anywhere; }
 .v-badge { display: inline-flex; align-items: center; gap: .5rem; padding: .25rem .75rem;
            border-radius: 10px; color: var(--on-solid); background: var(--fail-solid);
            font: 800 1em/1.1 var(--mono); letter-spacing: 0; }
@@ -327,13 +328,16 @@ td { font-variant-numeric: tabular-nums; }
 td code { white-space: pre-wrap; }
 td.qnx { background: var(--qnx-tint); color: var(--indigo); }
 .symbol { font: 800 .9375rem/1.4 var(--mono); }
-#drift-rows tr { cursor: pointer; }
-#drift-rows tr:is(:hover, [aria-current="true"]) { background: var(--accent-tint); }
+#drift-rows tr:has(.row-inspect:enabled) { cursor: pointer; }
+#drift-rows tr:has(.row-inspect:enabled):hover,
+#drift-rows tr[aria-current="true"] { background: var(--accent-tint); }
 #drift-rows td:first-child { border-inline-start: 4px solid transparent; }
 #drift-rows tr[aria-current="true"] td:first-child { border-inline-start-color: var(--accent); }
-.row-inspect { min-width: 1.5rem; min-height: 1.5rem; max-width: 100%; padding: 0; border: 0;
-               background: transparent; color: inherit; text-align: start; cursor: pointer;
-               text-decoration: underline; text-underline-offset: .18em; }
+.row-inspect { max-width: 100%; padding: 0; border: 0;
+               background: transparent; color: inherit; text-align: start; }
+.row-inspect:enabled { min-width: 1.5rem; min-height: 1.5rem; cursor: pointer;
+                       text-decoration: underline; text-underline-offset: .18em; }
+.row-inspect:disabled { user-select: text; }
 .inspector { margin-top: .75rem; }
 .inspector-line { display: flex; flex-wrap: wrap; align-items: center;
                   gap: .375rem .75rem; margin-block: .625rem; }
@@ -349,7 +353,7 @@ td.qnx { background: var(--qnx-tint); color: var(--indigo); }
 .unchanged { margin-top: .75rem; padding: .5rem .875rem; border: 1px solid var(--border-strong);
              border-radius: 8px; }
 .unchanged summary { min-height: 1.5rem; cursor: pointer; font-weight: 600; }
-.empty { margin-top: .75rem; color: var(--ink-3); }
+.empty { margin-top: .75rem; color: var(--ink-3); overflow-wrap: anywhere; }
 .foot { border-top: 1px solid var(--border); padding-block: 1rem 2rem; color: var(--ink-3);
         font-size: .8125rem; }
 @media (max-width: 65rem) {
@@ -430,7 +434,8 @@ _SCRIPT = """\
   const filters = document.getElementById('drift-filters');
   if (filters) {
     const chips = filters.querySelectorAll('button[data-filter]');
-    const rows = document.querySelectorAll('#drift-rows tr[data-class]');
+    const tableRegion = document.getElementById('drift-table-region');
+    const rows = tableRegion.querySelectorAll('tr[data-class]');
     const empty = document.getElementById('no-filter-results');
     const inspector = document.getElementById('drift-inspector');
     let currentRow = rows[0];
@@ -475,6 +480,10 @@ _SCRIPT = """\
       if (!currentRow || currentRow.hidden) { selectRow(firstShown); }
       status.textContent = shown + (shown === 1 ? ' drift item shown' : ' drift items shown');
     }));
+    tableRegion.querySelectorAll('.row-inspect').forEach(button => { button.disabled = false; });
+    const selectionHelp = document.getElementById('drift-selection-help');
+    tableRegion.setAttribute('aria-describedby', selectionHelp.id);
+    selectionHelp.hidden = false;
     filters.hidden = false;
   }
 
@@ -601,7 +610,7 @@ def _drift_table(result: PlanResult, file_commands: dict[str, tuple[str, str]]) 
             f'data-file-command="{_escaped(file_commands[drift.file][0])}"{current}>'
             f'<td class="symbol {_escaped(drift.drift_class)}" data-tone="{_escaped(tone)}" '
             f'aria-label="{_escaped(label)}">{_escaped(_SYMBOL[drift.drift_class])}</td>'
-            f'<td><button type="button" class="row-inspect" aria-label="Inspect {location}" '
+            f'<td><button type="button" class="row-inspect" disabled aria-label="Inspect {location}" '
             f'aria-controls="drift-inspector"><code>{location}</code></button></td>'
             f'<td class="{"qnx" if drift.qnx_only else ""}">{"yes" if drift.qnx_only else "no"}</td>'
             f"<td>{_escaped('n/a' if drift.expected is None else drift.expected)}</td>"
@@ -1005,9 +1014,9 @@ def render_html(
         first = result.drifts[0]
         drift_body = f"""\
 {_drift_filters(counts)}
-<p class="panel-sub" id="drift-selection-help">Select a row to inspect its source.</p>
+<p class="panel-sub" id="drift-selection-help" hidden>Select a row to inspect its source.</p>
 <div class="grid-2">
-  <div class="table-wrap" tabindex="0" role="region" aria-label="Drift lines" aria-describedby="drift-selection-help">
+  <div class="table-wrap" id="drift-table-region" tabindex="0" role="region" aria-label="Drift lines">
     {_drift_table(result, file_commands)}
   </div>
   {_source_inspector(first, file_commands[first.file][1])}

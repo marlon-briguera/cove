@@ -54,8 +54,14 @@ Integrate the approved HTML mockup, including the Light/Dark toggle and Cove SVG
 - The demo replay, inspector, and per-file plan commands retain the unstable harvest selection. Apply still parses with its supported options.
 - Only the pressed filter chip shows a checkmark and inset outline. Each drift location is an Inspect button that opens the inspector with Enter or Space. The live suite's HTML parser accepted the six-cell rows with their original location text.
 - The unscoped PASS headline uses the escaped basename of the selected lockfile.
-- The new assertions failed before the renderer changes. All 64 renderer tests and 47 socket-free CLI tests passed after refactoring. `make demo-smoke` passed. Playwright Firefox under `HOME=/home/pancho` covered all four fixes in Light and Dark mode with zero console errors, page errors, or external requests.
+- The new assertions failed before the renderer changes. All 64 renderer tests and 47 socket-free CLI tests passed after refactoring. `make demo-smoke` reported 4 drift items (1 newly-uncovered, 1 covered-but-expected-zero, 1 stale, 1 never-hit-qnx-only) and 3 divergent lines for UNSTABLE. Both plans exited 1. Playwright Firefox under `HOME=/home/pancho` covered all four fixes in Light and Dark mode with zero console errors, page errors, or external requests.
 - With pytest plugin autoload disabled and the CLI loopback test deselected, `make check-fast` reported 321 passed, 24 runner skips, and 1 deselection. The commit is packaged in `.scratch/t008-r4.bundle`. [Round 4 handoff](../../agent_memory/handoffs/wt-t008-final-html-polish-2026-12-09T1758PHT.md)
+
+### Round 5 fixes and verification
+
+- The PASS headline and empty drift message wrap a 64-character lockfile stem plus `.lock` at 320 CSS pixels. Static HTML shows the exact drift locations with disabled Inspect buttons and hidden selection help. JavaScript enables inspection and reveals the help after binding the row handlers.
+- Both new regressions failed before the renderer changes. After refactoring, all 66 renderer tests and 47 socket-free CLI tests passed. Firefox under `HOME=/home/pancho` verified 320-pixel reflow and Click, Enter, and Space activation. A separate Firefox run with JavaScript disabled verified the static display.
+- `make demo-smoke` passed with the exact counts above. With pytest plugin autoload disabled and the CLI loopback test deselected, `make check-fast` reported 323 passed, 24 runner skips, and 1 deselection. [Round 5 handoff](../../agent_memory/handoffs/wt-t008-final-html-polish-2026-12-09T1837PHT.md)
 
 ### Out of Scope
 - Changes to `planner.py`, `runner.py`, `__main__.py`, `symbolizer.py`, `qnx_agent/`, or `fixtures/`.
