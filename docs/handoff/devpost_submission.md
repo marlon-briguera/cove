@@ -34,7 +34,7 @@ qnx-sdp-8.0, c, python, qemu, gcov, html5, css3, javascript, playwright, pytest,
 
 When you edit a `#ifdef __QNX__` error handler, Linux `gcov` (the GCC line coverage tool) skips that branch at build time. Linux CI prints green while zero QNX lines run. Untested target code then ships with no alert.
 
-Existing QNX tool `qshim` wraps `/dev/*` paths with `_RESMGR_FLAG_BEFORE` to inject faults and replay I/O traces. That tests fault paths, not if source lines ran. Small RTOS (real-time operating system) teams lack real QNX boards on cloud CI runners. They need a fast, board-free check on Linux to prove which QNX lines ran on each pull request.
+Standard `gcov` and `lcov` reports show static percentages and overwrite flaky runs without warning. Small RTOS (real-time operating system) teams also lack real QNX boards on cloud CI runners. They need a fast, board-free check on Linux to prove which QNX lines ran on each pull request.
 
 ### What it does
 

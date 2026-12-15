@@ -41,7 +41,7 @@ Now watch what happens when a test flakes. Cove runs the unstable check, spots t
 ```text
 Under the hood, this is real QNX 8.0 engineering. Coverage resmgr dot c creates a channel, attaches slash dev slash coverage in user space with resmgr attach and message attach, and replies with Message Reply, with zero kernel changes.
 
-In collector hooks dot c, an autoflush destructor dumps g-cov counters straight into slash dev slash shmem RAM, so guest disk is never touched and your C fixture needs zero boilerplate. Unlike q-shim, which injects device faults, Cove proves which QNX source lines actually ran.
+In collector hooks dot c, an autoflush destructor dumps g-cov counters straight into slash dev slash shmem RAM, so guest disk is never touched and your C fixture needs zero boilerplate. Cove proves which QNX source lines actually ran.
 ```
 
 ---

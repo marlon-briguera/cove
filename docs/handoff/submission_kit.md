@@ -6,7 +6,7 @@ Solution ID: `SOL-04`.
 
 When you edit a `#ifdef __QNX__` block, Linux `gcov` (the GCC line coverage tool) skips that branch at compile time. Linux CI stays green while zero QNX lines run. Untested target code then ships without warning.
 
-Existing tool `qshim` intercepts `/dev/*` paths to inject errors and replay I/O traces. It never proves which source lines ran.
+Standard `gcov` and `lcov` reports print static percentages and overwrite flaky runs without warning. They never reconcile target hits with a locked baseline.
 
 Cove boots a 2.3 MB QNX 8.0 x86_64 IFS (Image File System, a bootable disk image) twice inside ephemeral QEMU (a software machine emulator). It reads real line counts through `/dev/coverage` (a native QNX user-space resource manager). Cove checks that both runs match, compares observed lines to `coverage.lock` (a checked-in baseline file), and prints a Terraform-style plan. It also writes an offline Light/Dark HTML report in under two seconds. Solo and small RTOS (real-time operating system) teams on QNX SDP 8.0 get board-free coverage checks on Linux.
 
@@ -46,7 +46,7 @@ Zoom into `qnx_agent/coverage_resmgr.c` and `qnx_agent/collector_hooks.c` for 20
 
 Explain why `__gcov_dump` writes `.gcda` bytes into `/dev/shmem` (flat RAM filesystem) with `GCOV_PREFIX_STRIP=99`. That avoids guest disk writes and keeps `fixtures/hal_qnx.c` free of Cove boilerplate.
 
-Host `ntox86_64-gcov` decodes counts, while `-finstrument-functions` plus `ntox86_64-addr2line` stays wired behind the same frame format. Contrast Cove with `qshim`: `qshim` injects `/dev/*` faults for resilience tests, while Cove proves which QNX lines ran.
+Host `ntox86_64-gcov` decodes counts, while `-finstrument-functions` plus `ntox86_64-addr2line` stays wired behind the same frame format. Unlike Linux coverage proxies, Cove proves which QNX lines ran on target.
 
 - **Caption overlay:** `Native QNX /dev/coverage IPC. Zero kernel changes.`
 
@@ -113,11 +113,11 @@ If live QEMU stalls or a machine lacks QNX SDP 8.0, Cove never fakes a green pas
 
 ## Top 3 judge Q&A defenses
 
-### Q1: "Isn't this just like Linux `gcov`/`lcov` or `qshim`?"
+### Q1: "Isn't this just like Linux `gcov`/`lcov` or a `/dev/*` trace shim?"
 
 In `fixtures/hal_qnx.c`, lines 55 to 57 sit inside `#ifdef __QNX__`. Linux `gcov` skips them at compile time and prints green while zero QNX lines run.
 
-Likewise, `qshim` interposes `/dev/*` paths with `_RESMGR_FLAG_BEFORE` to inject errno faults and replay device traces. That tests fault resilience, not source line execution. Cove serves solo and small RTOS teams on QNX 8.0 x86_64 QEMU without physical boards. It runs a native `/dev/coverage` resource manager and compares target hits to `coverage.lock` in one declarative plan.
+Likewise, `/dev/*` fault-injection or trace-replay shims test device error paths, not source line execution. Cove serves solo and small RTOS teams on QNX 8.0 x86_64 QEMU without physical boards. It runs a native `/dev/coverage` resource manager and compares target hits to `coverage.lock` in one declarative plan.
 
 ### Q2: "How does this scale to 100,000 concurrent users?"
 

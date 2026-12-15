@@ -21,7 +21,7 @@ Cove boots a 2.3 MB QNX 8.0 x86_64 IFS (Image File System, a bootable disk image
 
 When you edit a `#ifdef __QNX__` error handler, Linux `gcov` (the GCC line coverage tool) skips that branch at compile time. Linux CI stays green while zero QNX lines run.
 
-Existing tool `qshim` intercepts `/dev/*` paths to inject errors and replay I/O traces. Cove doesn't inject faults or replay traces. Cove runs a native QNX `/dev/coverage` server inside QEMU. It checks which target lines ran and fails CI when coverage drifts from `coverage.lock`.
+Standard `gcov` and `lcov` reports print static percentages and overwrite flaky runs without warning. Cove runs a native QNX `/dev/coverage` server inside QEMU. It checks which target lines ran and fails CI when coverage drifts from `coverage.lock`.
 
 | Workflow | Linux `gcov` proxy | Cove on QNX 8.0 QEMU |
 | --- | --- | --- |
