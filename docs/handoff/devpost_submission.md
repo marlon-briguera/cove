@@ -22,8 +22,8 @@ qnx-sdp-8.0, c, python, qemu, gcov, html5, css3, javascript, playwright, pytest,
 
 ## Try it out links
 
-- **Public code repo:** `[PASTE YOUR GITHUB OR GITLAB REPO URL]`
-- **3-minute demo video:** `[PASTE YOUR YOUTUBE UNLISTED OR PUBLIC URL]`
+- **Public code repo:** `https://github.com/marlon-briguera/cove`
+- **3-minute demo video:** `https://youtu.be/IRztxiSuI9U`
 - **Two-second smoke check (no QNX SDP needed):** Run `make demo-smoke`, then open `out/report.html?demo=1`.
 
 ---

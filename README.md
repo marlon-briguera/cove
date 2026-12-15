@@ -11,7 +11,7 @@ Cove boots a 2.3 MB QNX 8.0 x86_64 IFS (Image File System, a bootable disk image
 | Resource | Status |
 | --- | --- |
 | Live HTML report (`?demo=1` disclosed fixture) | Run `PYTHONPATH=src python3 -m cove plan --demo --lock fixtures/coverage.lock --html out/report.html` and open `out/report.html?demo=1` |
-| 3-minute demo video (1080p) | `[TBD: add video URL after Step 3 recording]` |
+| 3-minute demo video (1080p) | [Watch on YouTube](https://youtu.be/IRztxiSuI9U) |
 | Hero GIF (`docs/assets/cove-hero.gif`) | [cove-hero.gif](docs/assets/cove-hero.gif) |
 | Architecture specification | [2026-12-04-cove-design.md](docs/superpowers/specs/2026-12-04-cove-design.md) |
 | Judging and demo kit | [submission_kit.md](docs/handoff/submission_kit.md) |
