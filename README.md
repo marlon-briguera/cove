@@ -2,6 +2,8 @@
 
 Locked real-time coverage plans for QNX 8.0 x86_64 CI.
 
+![Cove catching a QNX-only coverage drift in live QEMU and opening the Dark Mode HTML report](docs/assets/cove-hero.gif)
+
 Cove boots a 2.3 MB QNX 8.0 x86_64 IFS (Image File System, a bootable disk image) inside ephemeral QEMU (a software machine emulator). It reads real line counts through a native `/dev/coverage` user-space server. Cove checks that two runs match, compares lines to `coverage.lock` (a checked-in baseline file), and prints a Terraform-style drift plan. It also writes an offline Light/Dark HTML report in under two seconds.
 
 ## Quick links
@@ -10,7 +12,7 @@ Cove boots a 2.3 MB QNX 8.0 x86_64 IFS (Image File System, a bootable disk image
 | --- | --- |
 | Live HTML report (`?demo=1` disclosed fixture) | Run `PYTHONPATH=src python3 -m cove plan --demo --lock fixtures/coverage.lock --html out/report.html` and open `out/report.html?demo=1` |
 | 3-minute demo video (1080p) | `[TBD: add video URL after Step 3 recording]` |
-| Hero GIF (`docs/assets/cove-hero.gif`) | `[TBD: add in Step 3]` |
+| Hero GIF (`docs/assets/cove-hero.gif`) | [cove-hero.gif](docs/assets/cove-hero.gif) |
 | Architecture specification | [2026-12-04-cove-design.md](docs/superpowers/specs/2026-12-04-cove-design.md) |
 | Judging and demo kit | [submission_kit.md](docs/handoff/submission_kit.md) |
 | License | [MIT](LICENSE) |
